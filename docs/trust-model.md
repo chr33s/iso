@@ -694,9 +694,10 @@ is read by other programs, so it is a disclosure boundary like stderr:
   restricted to non-loopback port 443, non-loopback DNS on port 53 and the
   `/private/var/run/mDNSResponder` socket; a deny after the port allows keeps
   every loopback IP service, on any port, out of reach. Startup probes, before
-  reading stdin, that writes, exec, a random port, loopback ports 443 and 53
-  and a read of the user's home are denied and that port 443 to a TEST-NET
-  address is not. The
+  reading stdin, that writes, exec, a random port (on loopback and on a
+  TEST-NET address, since loopback is denied whatever the port rules say),
+  loopback ports 443 and 53 and a read of the user's home are denied and that
+  port 443 to a TEST-NET address is not. The
   `iso-egress` companion runs under the same file, loopback and resolver rules
   (`SeatbeltProfile.egress`) and makes the same probes before it reads its
   readiness key and CONNECT capability.

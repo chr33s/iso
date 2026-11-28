@@ -628,7 +628,8 @@ execution, limits reads to system paths and the companion binary (home
 directories and iso state are unreadable), allows outbound connections only to
 non-loopback ports 443 and 53, denies every loopback IP destination on any
 port, and allows only the `/private/var/run/mDNSResponder` UNIX socket. Before
-it reads stdin, the companion probes that writes, exec, a random port, loopback
+it reads stdin, the companion probes that writes, exec, a random port (on
+loopback and on a TEST-NET address), loopback
 ports 443 and 53 and a read of the user's home are denied and that port 443 to
 a TEST-NET address is not; it refuses to start otherwise. Existing session
 handoff checks require protocol 5, compare the runtime's boot identity and

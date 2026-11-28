@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """Run iso-egress under its production Seatbelt profile, and once without it.
 
-The confined self-test must deny file writes, child execution, non-443 TCP,
-loopback ports 443 and 53 and reads under the user's home, and must still bind
-loopback. Unconfined, the companion must refuse to start before it reads the
+The confined self-test must deny file writes, child execution, non-443 TCP
+(on loopback and on a network address), loopback ports 443 and 53 and reads
+under the user's home, and must still bind loopback. A profile that opens
+every network port must fail it. Unconfined, the companion must refuse to start before it reads the
 startup secret from stdin. It does not open a public connection.
 """
 import os
 import subprocess
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,6 +28,26 @@ def confined(binary):
         raise SystemExit(f"jail self-test failed:\n{result.stderr}")
     print("PASS egress profile denies write/exec/non-443/loopback-443/loopback-53/home-read "
           "and allows loopback bind", flush=True)
+
+
+def widened(binary):
+    """Loopback is denied whatever the port rules say, so the startup probe
+    must also refuse a profile that opens every port to the network."""
+    rule = '(allow network-outbound (remote tcp "*:443"))'
+    profile = PROFILE.read_text()
+    if profile.count(rule) != 1:
+        raise SystemExit("egress profile port rule is not unique")
+    with tempfile.NamedTemporaryFile("w", suffix=".sb") as mutant:
+        mutant.write(profile.replace(rule, '(allow network-outbound (remote tcp "*:*"))'))
+        mutant.flush()
+        command = [
+            "/usr/bin/sandbox-exec", "-D", f"EGRESS_BIN={binary}", "-f", mutant.name,
+            str(binary), "--jail-selftest",
+        ]
+        result = subprocess.run(command, capture_output=True, text=True, env={}, timeout=30)
+    if result.returncode == 0 or "confinement failure: egressAllowed" not in result.stderr:
+        raise SystemExit(f"a profile opening every port passed the probe:\n{result.stderr}")
+    print("PASS a profile opening every network port fails the startup probe", flush=True)
 
 
 def unconfined(binary):
@@ -54,6 +76,7 @@ def main():
         ["swift", "build", "--package-path", str(ROOT / "iso-egress"), "--show-bin-path"],
         text=True).strip()) / "iso-egress"
     confined(binary)
+    widened(binary)
     unconfined(binary)
 
 

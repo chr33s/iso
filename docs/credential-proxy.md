@@ -301,7 +301,8 @@ The complete wire request head is additionally capped at 82,496 bytes, including
 optional whitespace and separators. Body bytes do not consume that allowance.
 
 The Swift executable refuses startup, before reading stdin, unless file writes,
-shell execution, a randomly selected disallowed TCP port, loopback ports 443 and 53
+shell execution, a randomly selected disallowed TCP port (on loopback and on a
+TEST-NET address), loopback ports 443 and 53
 and reads of the user's home directory are denied, and unless a non-blocking connect
 to a TEST-NET address on port 443 is not denied. Seatbelt permits outbound TCP
 to non-loopback port 443 and to port 53; application policy fixes the provider

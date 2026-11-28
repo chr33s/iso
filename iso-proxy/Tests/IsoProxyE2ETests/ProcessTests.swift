@@ -262,6 +262,36 @@ struct IsoProxyProcessE2ETests {
     try redacted(child.output())
   }
 
+  /// Loopback is denied whatever the port rules say, so the startup probe
+  /// must also catch a profile that opens every port to the network.
+  @Test func aProfileOpeningEveryNetworkPortFailsTheStartupProbe() async throws {
+    let evidence = try Evidence("widened-ports")
+    let profile = try String(
+      contentsOf: proxyRepository.appendingPathComponent(
+        "Sources/IsoHost/Guest/Resources/seatbelt-proxy.sb"),
+      encoding: .utf8)
+    let rule = "(allow network-outbound (remote tcp \"*:443\"))"
+    try check(profile.components(separatedBy: rule).count == 2, "port rule not unique")
+    let mutant = evidence.file("every-port.sb")
+    try profile.replacingOccurrences(
+      of: rule, with: "(allow network-outbound (remote tcp \"*:*\"))"
+    ).write(to: mutant, atomically: true, encoding: .utf8)
+    let stdin = Pipe()
+    let child = try confined(
+      binary: proxyBinary(), input: stdin.fileHandleForReading.fileDescriptor, evidence: evidence,
+      name: "widened", profile: mutant)
+    defer {
+      child.cleanup()
+      try? stdin.fileHandleForWriting.close()
+      try? stdin.fileHandleForReading.close()
+    }
+    // stdin stays open and empty: a proxy that read it would wait, not exit.
+    try check(try await child.wait() != 0, "a profile opening every port was accepted")
+    try check(
+      try String(decoding: child.output(), as: UTF8.self).contains(
+        "iso-proxy confinement failure: egressAllowed"), "refusal does not name the port scope")
+  }
+
   @Test(.enabled(if: ProcessInfo.processInfo.environment["ISO_PROXY_LIVE_TLS_GATE"] == "1"))
   func productionSystemTLSRequiresTrustdPermission() async throws {
     let evidence = try Evidence("live-system-tls")

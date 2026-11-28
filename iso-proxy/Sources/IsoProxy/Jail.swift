@@ -34,6 +34,10 @@ enum Jail {
 
     let blockedPort = UInt16.random(in: 49152...65535)
     guard denied(connectError("127.0.0.1", port: blockedPort)) else { throw Failure.egressAllowed }
+    // Loopback is denied whatever the port rules say, so the port scope is
+    // probed on a network address too (TEST-NET-1): a profile that opened
+    // every port there would otherwise pass.
+    guard denied(connectError("192.0.2.1", port: blockedPort)) else { throw Failure.egressAllowed }
     // Ports 443 and 53 are open to the network only; loopback services stay out of reach.
     guard denied(connectError("127.0.0.1", port: 443)) else { throw Failure.loopbackHTTPSAllowed }
     guard denied(connectError("127.0.0.1", port: 53)) else { throw Failure.loopbackDNSAllowed }
