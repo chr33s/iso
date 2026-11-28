@@ -127,7 +127,8 @@ def inspect(root, sandbox):
             "interfaces": [{"ipv4": address + "/24", "ipv4Gateway": f"10.231.{sandbox['subnet']}.1",
                             "network": ("vmnet-host" if sandbox.get("network") else "vmnet-shared")
                             + f":10.231.{sandbox['subnet']}.0/24"}],
-            "socketRelays": 0, "publishedPorts": 0, "sshAgentForwarding": False, "maskedPaths": [],
+            "socketRelays": 0, "publishedPorts": mode().get("publishedPorts", 0),
+            "sshAgentForwarding": False, "maskedPaths": [],
             "readonlyPaths": [], "initArgv": ["/sbin/init"], "virtualization": False}
     # Boots whose owners wrote counts; a test sets them in the state file.
     if sandbox.get("endedBoots"):

@@ -400,10 +400,19 @@ package struct AppleNativeHost: NativeHost {
     return "ssh-ed25519 " + key.base64
   }
 
-  private func guestCommand(_ id: InstanceID, _ command: RemoteCommand) throws(NativeFailure) {
+  /// `granting` marks a command that gives a client access to the guest,
+  /// which a fenced instance refuses; removal and cleanup still run.
+  private func guestCommand(_ id: InstanceID, _ command: RemoteCommand, granting: Bool)
+    throws(NativeFailure)
+  {
     let instance = try require(id)
     let target: SSHTarget
-    do { target = try scoped(instance).sshTarget(instance) } catch {
+    do {
+      let backend = try scoped(instance)
+      target = try granting ? backend.accessTarget(instance) : backend.sshTarget(instance)
+    } catch let error as NativeFailure {
+      throw error
+    } catch {
       throw .failed(HostControlError.sanitize("\(error)"))
     }
     guard SSHClient(environment: backend.environment).capture(target, command.rendered) != nil
@@ -419,13 +428,13 @@ package struct AppleNativeHost: NativeHost {
     )
     .arg(line).literal(" ~/.ssh/authorized_keys || printf '%s\\n' ").arg(line)
     .literal(" >> ~/.ssh/authorized_keys)")
-    try guestCommand(id, command)
+    try guestCommand(id, command, granting: true)
   }
 
   package func removeClientKey(_ id: InstanceID, runtime _: MachineName, key: ClientPublicKey) {
     let command = RemoteCommand().literal("f=~/.ssh/authorized_keys; [ -f \"$f\" ] && grep -vxF ")
       .arg(key.line).literal(" \"$f\" > \"$f.iso\"; mv \"$f.iso\" \"$f\"")
-    try? guestCommand(id, command)
+    try? guestCommand(id, command, granting: false)
   }
 
   package func exportResults(_ id: InstanceID, runtime _: MachineName, limit: UInt64)
@@ -503,32 +512,25 @@ package struct AppleNativeHost: NativeHost {
     }
   }
 
-  package func guestEndpoint(_ id: InstanceID, runtime name: MachineName) throws(NativeFailure)
+  package func guestEndpoint(_ id: InstanceID, runtime _: MachineName) throws(NativeFailure)
     -> GuestEndpoint
   {
-    // A brokered VM's last hop is the runtime connector, chosen from a fresh
-    // gate pass, never an address (spec 4.2).
-    if let instance = try instance(id) {
-      let backend = try scoped(instance)
-      if backend.config.network.transport == .brokered {
-        do {
-          return GuestEndpoint(brokered: try backend.brokeredRelayCommand(instance))
-        } catch {
-          throw .failed(HostControlError.sanitize("\(error)"))
-        }
-      }
-    }
-    let runtime = try runtime()
+    // Either route comes from a fresh gate pass, never from an unchecked
+    // runtime report: a brokered VM's last hop is the runtime connector and
+    // has no address (spec 4.2); a vmnet VM's is the address the gate
+    // accepted for this boot. A fenced instance has neither.
+    let instance = try require(id)
+    let backend = try scoped(instance)
     do {
-      let inspection = try runtime.inspect(name)
-      guard inspection.status == .running, let address = inspection.ipv4 else {
-        throw NativeFailure.failed("guest is not running")
+      try HandoffFence.require(instance)
+      if backend.config.network.transport == .brokered {
+        return GuestEndpoint(brokered: try backend.brokeredRelayCommand(instance))
       }
-      return GuestEndpoint(address: address, port: 22)
+      return GuestEndpoint(address: try backend.vmnetAddress(instance), port: 22)
     } catch let error as NativeFailure {
       throw error
     } catch {
-      throw .uncertain(HostControlError.sanitize("\(error)"))
+      throw .failed(HostControlError.sanitize("\(error)"))
     }
   }
 }

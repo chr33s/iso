@@ -192,6 +192,48 @@ private func option(_ call: [String], _ name: String) -> String? {
     Issue.record("a vmnet guest lost its address route")
     return
   }
+
+  // A client key is not authorized on a fenced instance; the refusal is the
+  // fence's, before any guest connection.
+  let native = AppleNativeHost(backend: vmnet.backend)
+  let key = try ClientPublicKey(testPublicKey(1))
+  try HandoffFence.set(plain, reason: "test")
+  do {
+    try native.authorizeClientKey(vid, runtime: vmachine, key: key)
+    Issue.record("a fenced instance accepted a client key")
+  } catch {
+    guard case .failed(let message) = error else {
+      Issue.record("unexpected failure \(error)")
+      return
+    }
+    #expect(message.contains("fenced"))
+  }
+  do {
+    _ = try native.guestEndpoint(vid, runtime: vmachine)
+    Issue.record("a fenced instance was given a relay endpoint")
+  } catch {
+    guard case .failed(let message) = error else {
+      Issue.record("unexpected failure \(error)")
+      return
+    }
+    #expect(message.contains("fenced"))
+  }
+  native.removeClientKey(vid, runtime: vmachine, key: key)
+  try HandoffFence.clear(plain)
+
+  // The address is the gate's: a boot the gate refuses has no endpoint,
+  // whatever address the runtime reports for it.
+  try JSONSerialization.data(withJSONObject: ["publishedPorts": 1]).write(
+    to: URL(fileURLWithPath: vmnet.root + "/bin/fake-mode.json"))
+  do {
+    _ = try native.guestEndpoint(vid, runtime: vmachine)
+    Issue.record("an ungated boot was given a relay endpoint")
+  } catch {
+    guard case .failed = error else {
+      Issue.record("unexpected failure \(error)")
+      return
+    }
+  }
 }
 
 /// A host-control delete forgets the VM's own `iso proxy setup --vm` item

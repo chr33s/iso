@@ -433,8 +433,10 @@ Design and status: [design/local-and-remote-hosts-spec.md](design/local-and-remo
   key authorization and removal for an instance run in order, and a removal
   is skipped when a live session still uses the key.
 - **Relay, not jump host.** Guest streams go through a worker-owned byte relay
-  to the endpoint taken from current native proof; the client cannot name a
-  destination. Revocation, expiry, stop and destroy shut down the relay's
+  to the endpoint taken from current native proof (a fresh isolation-gate
+  pass: the connector for a brokered boot, the gate-accepted address for a
+  vmnet one); the client cannot name a destination. A fenced instance gets
+  neither an endpoint nor a newly authorized client key. Revocation, expiry, stop and destroy shut down the relay's
   sockets. Removing the session key from the guest is hygiene only. The guest
   host key is pinned end to end by the client's ssh (per-session
   `known_hosts`, `GlobalKnownHostsFile /dev/null`, `UpdateHostKeys no`).

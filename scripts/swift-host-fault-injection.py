@@ -2444,7 +2444,7 @@ FAULTS = [
     ('config-trust-mode', 'Sources/IsoConfiguration/ConfigLoader.swift', '    guard status.st_mode & 0o022 == 0 else {\n      throw untrusted("it is writable by group or others")', '    guard status.st_mode & 0o000 == 0 else {\n      throw untrusted("it is writable by group or others")', 'untrustedConfigurationFilesAreRefused'),
     # Readiness, lifecycle, audit and secure defaults (READY, LIFE, AUD, DEF).
     ('life-restart-rollback', 'Sources/IsoHost/Lifecycle/ProjectLifecycle.swift', '      rollBackRestart(instance, cause: error)\n', '', 'filteredStartSpawnsNoPortForwardBeforeReadiness'),
-    ('life-handoff-fence', 'Sources/IsoHost/Runtime/AppleBackend.swift', '    try HandoffFence.require(instance)\n', '', 'aFencedInstanceGetsNoHandoffUntilAConfirmedStop'),
+    ('life-handoff-fence', 'Sources/IsoHost/Runtime/AppleBackend.swift', 'proof: HandoffProof) throws -> Running? {\n    try HandoffFence.require(instance)\n', 'proof: HandoffProof) throws -> Running? {\n', 'aFencedInstanceGetsNoHandoffUntilAConfirmedStop'),
     ('ready-selected-provider', 'Sources/IsoHost/Guest/Bootstrap.swift', '    guard try proxyConfigured(instance, provider) else {', '    guard try proxyConfigured(instance, provider) || provider == provider else {', 'anAgentLaunchNeedsItsOwnProvidersBroker'),
     ('ready-agent-free-secrets', 'Sources/IsoHost/Lifecycle/ProjectLifecycle.swift', 'union(noAgents ? [] : proxyNames)', 'union(proxyNames)', 'preflightResolvesEveryStoredSecretInOneUnlock'),
     ('audit-pull-held', 'Sources/IsoHost/Workspace/Workspace.swift', '        .pullHeld(stageID: refused.stageID ?? request.stageID, reason: refused.kind.rawValue),', '        .pullApply(applied: 0),', 'directModeAppliesAdditionsButHoldsReplacements'),
@@ -2644,6 +2644,19 @@ FAULTS = [
      'to: staging.path + "/" + configFile, mode: .atMost(0o600))',
      'to: staging.path + "/" + configFile, mode: .atMost(0o644))',
      "codexMCPDefinitionsUseCodexKeys"),
+    # Host control grants no client key on a fenced instance, and a vmnet
+    # relay endpoint comes from a gate pass, not an unchecked runtime report.
+    ("host-control-grant-fence", "Sources/IsoHost/Runtime/AppleBackend.swift",
+     "    try HandoffFence.require(instance)\n    return try sshTarget(instance)",
+     "    return try sshTarget(instance)",
+     "aRemoteRelayReachesABrokeredGuestOnlyThroughTheConnector"),
+    ("host-control-relay-gated-address", "Sources/IsoHost/Runtime/AppleBackend.swift",
+     "    guard case .vmnet(let address) = try gated(instance).ready.route else {",
+     "    guard case .linux(let inspected) = try observe(try runtime(), try ownedSidecar(instance)),\n      let address = inspected.ipv4\n    else {",
+     "aRemoteRelayReachesABrokeredGuestOnlyThroughTheConnector"),
+    ("host-control-relay-fence", "Sources/IsoHostControl/NativeHost.swift",
+     "      try HandoffFence.require(instance)\n", "",
+     "aRemoteRelayReachesABrokeredGuestOnlyThroughTheConnector"),
     # A closed terminal ends a session through the same cleanup as Ctrl-C.
     ("shutdown-traps-hangup", "Sources/IsoHost/Processes/Shutdown.swift",
      "      case .closedTerminalToo: [SIGINT, SIGTERM, SIGHUP]",

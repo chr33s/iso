@@ -308,6 +308,14 @@ package final class AppleBackend: Sendable {
   /// qualification and the isolation gate still apply, so a
   /// stopped sandbox yields an error rather than a target.
   package func sshTarget(_ instance: Instance) throws -> SSHTarget {
+    let (runtime, sidecar, ready) = try gated(instance)
+    return try pinnedTarget(instance, ready, user: sidecar.guestUser, runtime: runtime)
+  }
+
+  /// A fresh gate pass for an instance's current boot (no guest connection).
+  private func gated(_ instance: Instance) throws
+    -> (runtime: SandboxRuntime, sidecar: MachineSidecar, ready: IsolationGate.Ready)
+  {
     let sidecar = try ownedSidecar(instance)
     let runtime = try runtime()
     let observed = try observe(runtime, sidecar)
@@ -315,7 +323,23 @@ package final class AppleBackend: Sendable {
     let recorded = try NetworkPolicy.load(instance)
     let ready = try observed.gate(
       try expected(sidecar, runtime, networkPolicy: recorded?.brokeredDigest))
-    return try pinnedTarget(instance, ready, user: sidecar.guestUser, runtime: runtime)
+    return (runtime, sidecar, ready)
+  }
+
+  /// `sshTarget` for giving a client access to the guest: refused while the
+  /// instance is fenced, like every other workload handoff.
+  package func accessTarget(_ instance: Instance) throws -> SSHTarget {
+    try HandoffFence.require(instance)
+    return try sshTarget(instance)
+  }
+
+  /// The gate-approved address of a vmnet instance's current boot (no
+  /// guest connection); a brokered boot has none.
+  package func vmnetAddress(_ instance: Instance) throws -> IPv4Address {
+    guard case .vmnet(let address) = try gated(instance).ready.route else {
+      throw RuntimeError.networkIsolation("instance '\(instance.name)' is not on vmnet")
+    }
+    return address
   }
 
   /// `iso status NAME` text for a running instance, without the usage line.
