@@ -96,9 +96,12 @@ host capability.
   root-owned path chain) under an inherited writer lease; only a quiescent,
   validated receive becomes the selected stage. The walk never follows links;
   rejects special files, hard links, colliding names, escaping or chained
-  symlinks (every target component, against the planned final tree) and
-  file↔directory transitions; enforces budgets; and never installs `.git` of
-  any form. Host Git never runs during a return. The installer writes only
+  symlinks (every target component, against the planned final tree), link
+  targets with a `..` after a name (a pull never deletes host files, so a
+  later return could make that name a link and redirect an earlier link
+  outside; a link of that shape already in the host directory is not
+  re-checked) and file↔directory transitions; enforces budgets; and never
+  installs `.git` of any form. Host Git never runs during a return. The installer writes only
   through a destination bound by directory identity, disjoint from iso control
   state, after complete preflight and a durable single-use attempt record,
   rechecking each entry before its replace. Known execution-sensitive paths

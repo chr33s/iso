@@ -148,6 +148,9 @@ private func operations(_ manifest: StageManifest) -> [String: StageOperation] {
   #expect(!StageBuilder.staysInside(link: "a", target: "/b"))
   #expect(!StageBuilder.staysInside(link: "a", target: ""))
   #expect(!StageBuilder.staysInside(link: "a", target: "x/../../b"))
+  // A `..` after a name is refused even when it stays inside lexically.
+  #expect(!StageBuilder.staysInside(link: "a", target: "x/../b"))
+  #expect(StageBuilder.staysInside(link: "x/a", target: "..//./b/c"))
   // C1 controls, like C0 and DEL, never appear in an accepted target.
   #expect(!StageBuilder.staysInside(link: "a", target: "b\u{9B}c"))
   #expect(!StageBuilder.staysInside(link: "a", target: "b\u{85}"))
@@ -386,18 +389,51 @@ private func operations(_ manifest: StageManifest) -> [String: StageOperation] {
   try f.link("l", to: "s/../outside", in: f.tree)
   try f.link("hostlink", to: "/", in: f.destination)
   try f.link("y", to: "hostlink/../etc", in: f.tree)
+  try f.link("x2", to: "s/s/f", in: f.tree)
+  try f.link("y2", to: "hostlink/etc", in: f.tree)
   let manifest = try f.build()
   #expect(!manifest.applicable)
+  let climbing = manifest.issues.filter { $0.contains("has '..' after a name") }
+  #expect(Set(climbing.map { $0.prefix { $0 != ":" } }) == ["x", "l", "y"])
   let chained = manifest.issues.filter { $0.contains("passes through another symlink") }
-  #expect(chained.count == 3)
-  #expect(manifest.issues.contains { $0.hasPrefix("y:") && $0.contains("(hostlink)") })
+  #expect(chained.count == 2)
+  #expect(manifest.issues.contains { $0.hasPrefix("y2:") && $0.contains("(hostlink)") })
+}
+
+/// A target accepted while `a/d` is absent must not leave the workspace when
+/// a later return makes `a/d` a link: a pull never deletes host files, so the
+/// first link would still be there.
+@Test func aLaterReturnCannotRedirectAnEarlierLinkOutside() throws {
+  let f = try Fixture()
+  defer { f.cleanup() }
+  try f.write("secret", "host\n", in: f.outside)
+  try f.link("a/l", to: "d/../../outside/secret", in: f.tree)
+  let first = try f.build()
+  #expect(!first.applicable)
+  #expect(first.issues.contains { $0.hasPrefix("a/l:") && $0.contains("'..' after a name") })
+  #expect(throws: ReturnError.self) { try StageApplier(manifest: first, tree: f.tree).apply() }
+  #expect(!StageBuilder.staysInside(link: "a/l", target: "d/../x"))
+  #expect(!StageBuilder.staysInside(link: "a/b/l", target: "../d/../x"))
+  #expect(!StageBuilder.staysInside(link: "a/l", target: "d/./.."))
+  // Leading climbs resolve from the link's own directory, which is never a link.
+  try FileManager.default.removeItem(atPath: f.tree + "/a/l")
+  try f.link("a/l", to: "d/x", in: f.tree)
+  _ = try StageApplier(manifest: try f.build(), tree: f.tree).apply()
+  try FileManager.default.removeItem(atPath: f.tree + "/a/l")
+  try f.link("a/d", to: "..", in: f.tree)
+  _ = try StageApplier(manifest: try f.build(), tree: f.tree).apply()
+  let resolved = canonicalPath(f.destination + "/a/d")
+  #expect(resolved == f.destination)
+  #expect(!FileManager.default.fileExists(atPath: f.destination + "/a/l"))
+  #expect(
+    try FileManager.default.destinationOfSymbolicLink(atPath: f.destination + "/a/l") == "d/x")
 }
 
 @Test func symlinkChainsAreDetectedCaseInsensitively() throws {
   let f = try Fixture()
   defer { f.cleanup() }
   try f.link("S", to: ".", in: f.tree)
-  try f.link("x", to: "s/..", in: f.tree)
+  try f.link("x", to: "s/f", in: f.tree)
   let manifest = try f.build()
   #expect(!manifest.applicable)
   #expect(
@@ -413,9 +449,9 @@ private func operations(_ manifest: StageManifest) -> [String: StageOperation] {
   defer { f.cleanup() }
   try f.write("secret", "host\n", in: f.outside)
   try f.link("a/b/s", to: "../..", in: f.tree)
-  try f.link("notes.md", to: "a/b/\u{17F}/../outside/secret", in: f.tree)
+  try f.link("notes.md", to: "a/b/\u{17F}/outside/secret", in: f.tree)
   try f.link("k", to: ".", in: f.tree)
-  try f.link("y", to: "\u{212A}/..", in: f.tree)
+  try f.link("y", to: "\u{212A}/f", in: f.tree)
   let manifest = try f.build()
   #expect(!manifest.applicable)
   for link in ["notes.md", "y"] {
@@ -434,7 +470,7 @@ private func operations(_ manifest: StageManifest) -> [String: StageOperation] {
   let f = try Fixture()
   defer { f.cleanup() }
   for index in 0..<2_000 { try f.write("a/f\(index)", "", in: f.tree) }
-  let target = Array(repeating: "A/..", count: 200).joined(separator: "/")
+  let target = Array(repeating: "A", count: 200).joined(separator: "/")
   for index in 0..<40 { try f.link("l\(index)", to: target, in: f.tree) }
   let start = ContinuousClock.now
   let manifest = try f.build()

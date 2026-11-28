@@ -101,6 +101,20 @@ private struct ContainmentOracle {
           oracleError = error
           return nil
         }
+        // A `..` after a name is refused wherever it leads: the name could
+        // later become a link.
+        var named = false
+        var climbsAfterName = false
+        for component in target.unicodeScalars.split(separator: "/") {
+          if component.elementsEqual("..".unicodeScalars) {
+            climbsAfterName = climbsAfterName || named
+          } else if !component.elementsEqual(".".unicodeScalars) {
+            named = true
+          }
+        }
+        if climbsAfterName {
+          return inside ? "a target climbing after a name was accepted" : nil
+        }
         switch expected {
         case .outside: return inside ? "escaping target accepted" : nil
         case .root:

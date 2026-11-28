@@ -743,9 +743,17 @@ struct StageBuilder {
         let digest = try Self.sha256(at: directory, text, path: path)
         try record(path, .file(size: size, sha256: digest, mode: mode))
       case S_IFLNK:
-        let target = try Self.linkTarget(directory, text, path: path)
-        guard let target, Self.staysInside(link: path, target: target) else {
-          issue("\(path): symlink points outside the workspace or is not UTF-8")
+        guard let target = try Self.linkTarget(directory, text, path: path) else {
+          issue("\(path): symlink target is not UTF-8")
+          continue
+        }
+        switch Self.containment(link: path, target: target) {
+        case .inside: break
+        case .outside:
+          issue("\(path): symlink points outside the workspace")
+          continue
+        case .climbsAfterName:
+          issue("\(path): symlink target has '..' after a name")
           continue
         }
         links.append((path, target))
@@ -970,23 +978,46 @@ struct StageBuilder {
     return stack.isEmpty ? nil : stack.joined(separator: "/")
   }
 
-  /// A relative target that, resolved lexically from the link's directory,
-  /// never climbs above the workspace root.
-  static func staysInside(link path: String, target: String) -> Bool {
+  /// How a link target relates to the workspace, read lexically from the
+  /// link's directory.
+  enum LinkContainment: Equatable {
+    case inside
+    /// Empty, absolute, carrying a control character or a `/` joined to a
+    /// combining mark, or climbing above the workspace root.
+    case outside
+    /// Contained lexically, but a `..` follows a name. The kernel resolves
+    /// `d/..` through `d`: a later return could make `d` a link, and a target
+    /// accepted today would then leave the workspace.
+    case climbsAfterName
+  }
+
+  static func containment(link path: String, target: String) -> LinkContainment {
     guard !target.isEmpty, slashesAreWholeCharacters(target), !target.hasPrefix("/"),
       !hasControl(target)
-    else { return false }
+    else { return .outside }
     var depth = path.split(separator: "/").count - 1
+    var descended = false
+    var climbedAfterName = false
     for component in target.split(separator: "/", omittingEmptySubsequences: true) {
       switch component {
       case ".": continue
       case "..":
+        if descended { climbedAfterName = true }
         depth -= 1
-        if depth < 0 { return false }
-      default: depth += 1
+        if depth < 0 { return .outside }
+      default:
+        descended = true
+        depth += 1
       }
     }
-    return true
+    return climbedAfterName ? .climbsAfterName : .inside
+  }
+
+  /// A relative target that never climbs above the workspace root and whose
+  /// `..` components all come first: the climb is then from the link's own
+  /// directory, which no return can turn into a link.
+  static func staysInside(link path: String, target: String) -> Bool {
+    containment(link: path, target: target) == .inside
   }
 
   /// The destination's existing `.git` entries in its root and every directory the

@@ -175,10 +175,16 @@ applied:
 
 - Only regular files, directories and symlinks are accepted. FIFOs, sockets,
   devices and hard links make the stage inapplicable.
-- A symlink must be relative and stay inside the workspace. Every component
-  of its target, the last one included, is checked against the planned final
-  tree: a target through or onto another link, or into `.git`, makes the stage
-  inapplicable.
+- A symlink must be relative and stay inside the workspace, with every `..`
+  of its target first: `../shared/x` is accepted, `dir/../x` is not. A pull
+  never deletes local files, so a later return could make `dir` a link and
+  point the earlier one outside. Only returned links are checked: a link of
+  that shape already in your directory (your own, or one an older iso
+  installed) is not re-checked, and a project link of that shape makes a
+  pull inapplicable while the guest still returns it. Every component
+  of its target, the last one included, is also checked against the planned
+  final tree: a target through or onto another link, or into `.git`, makes
+  the stage inapplicable.
 - File names and link targets must be UTF-8 without control characters
   (C0, DEL or C1). Two names that the destination volume treats as one (case
   or Unicode normalization), or a name that differs only in that way from the

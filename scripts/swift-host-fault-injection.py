@@ -1150,8 +1150,8 @@ FAULTS = [
      "    let fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)",
      "featureFilesAreReadOnlyAsBoundedRegularFiles"),
     ("stage-symlink-containment", "Sources/IsoHost/Workspace/WorkspaceStage.swift",
-     "guard let target, Self.staysInside(link: path, target: target) else {",
-     "guard let target else {",
+     "switch Self.containment(link: path, target: target) {",
+     "switch LinkContainment.inside {",
      "escapingSymlinksMakeTheStageInapplicable"),
     ("proxy-required-codex-auth", "Sources/IsoHost/Guest/BootstrapCodex.swift",
      "    proxyActive || proxyMode == .required || egress == .none || auth == .chatgpt",
@@ -2590,6 +2590,12 @@ FAULTS = [
      'rules.append(#"(allow network-outbound (remote ip "localhost:\\#(forwardPort)"))"#)',
      'rules.append(#"(allow network-outbound (local ip "localhost:\\#(forwardPort)") (remote ip "localhost:\\#(forwardPort)"))"#)',
      "theForwardPortDoesNotOpenOtherLoopbackPorts"),
+    # A pull never deletes host files, so `d/..` in an accepted link target
+    # could later resolve through a link named `d`.
+    ("stage-link-climbs-after-name", "Sources/IsoHost/Workspace/WorkspaceStage.swift",
+     "    return climbedAfterName ? .climbsAfterName : .inside",
+     "    return .inside",
+     "aLaterReturnCannotRedirectAnEarlierLinkOutside"),
     # The confined editor writes everything inside its enclave; the record of
     # which iso owns it must sit outside.
     ("editor-owner-record-outside-enclave", "Sources/IsoHost/Editor/EditorEnclave.swift",
