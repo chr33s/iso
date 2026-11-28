@@ -726,7 +726,9 @@ private let assignmentConfig = #"""
     #expect(inst.detectRepo(tools: tools, diagnostics: diagnostics) == nil)
     try stubs.write("git@github.com:org/repo.git\n", "git.origin")
     #expect(inst.detectRepo(tools: tools, diagnostics: diagnostics) == slug("org/repo"))
-    #expect(stubs.calls("git").last == "-C \(stubs.root) remote get-url origin")
+    #expect(
+      stubs.calls("git").last
+        == "-c safe.bareRepository=explicit -C \(stubs.root) remote get-url origin")
     // A hook's GIT_DIR must not redirect the lookup.
     #expect(stubs.read("git.env").hasSuffix("unset\n"))
 
@@ -1151,4 +1153,36 @@ private let assignmentConfig = #"""
         cfg, target: target, repo: slug("acme/parent"), noPrompt: false)
     }
   }
+}
+
+/// Real Git: a guest can return `HEAD`, `config`, `objects` and `refs` into a
+/// workspace that has no `.git`, and Git would read that as a bare repository
+/// with the guest's `origin`. The lookup must not use it.
+@Test func aReturnedBareRepositoryDoesNotNameTheWorkspaceOrigin() throws {
+  let root = try scratchDirectory("bare")
+  defer { try? FileManager.default.removeItem(atPath: root) }
+  let environment = ["PATH": "/usr/bin:/bin", "HOME": root, "GIT_CONFIG_NOSYSTEM": "1"]
+  func git(_ arguments: [String]) throws -> ProcessRunner.Output {
+    try ProcessRunner().capture(
+      .init(
+        executable: "/usr/bin/git", arguments: arguments, environment: environment,
+        deadline: .seconds(60)))
+  }
+  let planted = root + "/project"
+  #expect(try git(["init", "-q", "--bare", planted]).termination == .exited(0))
+  #expect(
+    try git([
+      "--git-dir", planted, "config", "remote.origin.url", "https://github.com/other/secret.git",
+    ]).termination == .exited(0))
+  // Without the setting Git answers with the planted origin.
+  let unguarded = try git(["-C", planted, "remote", "get-url", "origin"])
+  #expect(String(decoding: unguarded.stdout, as: UTF8.self).contains("other/secret"))
+  #expect(try HostTools(environment: environment).detectWorkspaceRepo(planted) == nil)
+
+  let real = root + "/real"
+  #expect(try git(["init", "-q", real]).termination == .exited(0))
+  #expect(
+    try git(["-C", real, "remote", "add", "origin", "git@github.com:org/repo.git"]).termination
+      == .exited(0))
+  #expect(try HostTools(environment: environment).detectWorkspaceRepo(real) == slug("org/repo"))
 }

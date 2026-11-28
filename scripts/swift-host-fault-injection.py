@@ -2633,6 +2633,12 @@ FAULTS = [
      '      ? (tableCell(row.value), " when the instance starts") : (opened.joined(separator: ","), "")',
      '      ? (tableCell(row.value), " when the instance starts") : (tableCell(row.value), "")',
      "theConsentQuestionNamesRequestedHostForwards"),
+    # The workspace directory may hold guest-returned files: a bare repository
+    # found there must not answer for the project's origin.
+    ("github-origin-bare-repository", "Sources/IsoHost/Credentials/GitHubAPI.swift",
+     '    ["-c", "safe.bareRepository=explicit", "-C", directory, "remote", "get-url", "origin"]',
+     '    ["-C", directory, "remote", "get-url", "origin"]',
+     "aReturnedBareRepositoryDoesNotNameTheWorkspaceOrigin"),
     # A closed terminal ends a session through the same cleanup as Ctrl-C.
     ("shutdown-traps-hangup", "Sources/IsoHost/Processes/Shutdown.swift",
      "      case .closedTerminalToo: [SIGINT, SIGTERM, SIGHUP]",

@@ -75,6 +75,14 @@ package struct HostTools: Sendable {
     return token.isEmpty ? nil : Secret(token)
   }
 
+  /// The directory can hold files a guest returned: a bare repository found
+  /// in it (a returned `HEAD`, `config`, `objects` and `refs` where the host
+  /// has no `.git`) is not used, or the guest would name the origin, and
+  /// with it the PAT.
+  static func originArguments(_ directory: String) -> [String] {
+    ["-c", "safe.bareRepository=explicit", "-C", directory, "remote", "get-url", "origin"]
+  }
+
   /// The GitHub slug of `directory`'s `origin`, or nil if absent or not on
   /// github.com. Git's repository-selecting variables are removed so a hook
   /// context cannot redirect the lookup.
@@ -88,7 +96,7 @@ package struct HostTools: Sendable {
     do {
       guard
         let result = try run(
-          "git", ["-C", directory, "remote", "get-url", "origin"], environment: clean)
+          "git", Self.originArguments(directory), environment: clean)
       else { throw HostError("No such file or directory (os error 2)") }
       output = result
     } catch {
