@@ -2584,6 +2584,12 @@ FAULTS = [
     ("vscode-upload-scp", "Sources/IsoHost/Editor/VSCodeEditorProvider.swift",
      "      fileTransfer: upload)", "      fileTransfer: false)",
      "aSandboxedVSCodeMayRunSCPOnlyWhenItUploadsItsServer"),
+    # A socket bound to the editor's forward port must not reach other
+    # loopback services: Seatbelt ORs the filters of one rule.
+    ("editor-forward-port-outbound-scope", "Sources/IsoHost/Editor/EditorSandboxProfile.swift",
+     'rules.append(#"(allow network-outbound (remote ip "localhost:\\#(forwardPort)"))"#)',
+     'rules.append(#"(allow network-outbound (local ip "localhost:\\#(forwardPort)") (remote ip "localhost:\\#(forwardPort)"))"#)',
+     "theForwardPortDoesNotOpenOtherLoopbackPorts"),
 ]
 
 

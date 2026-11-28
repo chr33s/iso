@@ -269,7 +269,10 @@ private func policy(
   let terminal = policy(forward: 41001, terminal: true).profile
   #expect(terminal.contains(#"(literal "/bin/sh")"#))
   #expect(terminal.contains(#"(extension "com.apple.sandbox.pty")"#))
-  #expect(terminal.contains(#"(local ip "localhost:41001")"#))
+  #expect(
+    terminal.contains(#"(allow network-bind network-inbound (local ip "localhost:41001"))"#))
+  #expect(terminal.contains(#"(allow network-outbound (remote ip "localhost:41001"))"#))
+  #expect(!terminal.contains("network-outbound (local ip"))
   #expect(
     EditorSandboxPolicy.parameters(app: "/A.app", session: "/s", prefix: "p.")
       == ["-D", "APP=/A.app", "-D", "SESSION=/s", "-D", "MACH_PREFIX=p."])
@@ -311,6 +314,49 @@ private func policy(
   }
   #expect(try reaches(tunnel.port))
   #expect(try !reaches(other.port))
+}
+
+/// The forward port opens that port only: a socket bound to it still reaches
+/// no other loopback service. `/usr/bin` stands in for the editor bundle.
+/// curl binds the local port and then connects; the listeners never answer,
+/// so it exits 28 (timed out after connecting) or 7 (the connect was refused).
+@Test func theForwardPortDoesNotOpenOtherLoopbackPorts() throws {
+  let root = try scratchDirectory("fwd")
+  defer { try? FileManager.default.removeItem(atPath: root) }
+  let enclave = try EditorEnclave.create(in: root)
+  let tunnel = try Listener()
+  let other = try Listener()
+  let forward = try Listener()
+  // One source port per connection: the first stays in use after its close.
+  let free = try Listener().port
+  let second = try Listener().port
+  func connect(forwardPort: UInt16, from local: UInt16?, to remote: UInt16) throws
+    -> ProcessRunner.Termination
+  {
+    let profile = EditorSandboxPolicy(
+      tunnelPort: tunnel.port, forwardPort: forwardPort, terminal: false, machServicePrefix: "x.",
+      capabilities: []
+    ).profile
+    let source = local.map { ["--interface", "127.0.0.1", "--local-port", String($0)] } ?? []
+    return try ProcessRunner().capture(
+      .init(
+        executable: "/usr/bin/sandbox-exec",
+        arguments: ["-p", profile]
+          + EditorSandboxPolicy.parameters(app: "/usr/bin", session: enclave.root, prefix: "x.")
+          + ["/usr/bin/curl", "-q", "-s", "--connect-timeout", "5", "-m", "1"] + source
+          + ["http://127.0.0.1:\(remote)/"],
+        environment: ["PATH": "/usr/bin"], workingDirectory: enclave.root, deadline: .seconds(30))
+    ).termination
+  }
+  let connected = ProcessRunner.Termination.exited(28)
+  let refused = ProcessRunner.Termination.exited(7)
+  let toForward = try connect(forwardPort: forward.port, from: nil, to: forward.port)
+  #expect(toForward == connected)
+  // The bind itself is allowed, so the refusal below is the outbound rule's.
+  let boundToTunnel = try connect(forwardPort: free, from: free, to: tunnel.port)
+  #expect(boundToTunnel == connected)
+  let boundToOther = try connect(forwardPort: second, from: second, to: other.port)
+  #expect(boundToOther == refused)
 }
 
 /// A loopback listener whose connections complete in the backlog.

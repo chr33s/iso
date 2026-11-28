@@ -496,8 +496,16 @@ an authenticated peer asks the editor to do. Design record:
     frameworks and fonts, and the enclave; writes to the enclave only;
     execution of the bundle and `/usr/bin/ssh` only (VS Code's Remote-SSH
     also gets `/bin/sh` and the ptys it allocates itself, because it runs ssh
-    in a hidden terminal); network to the tunnel port and, for VS Code, one
-    fixed loopback forward port only, with no DNS. The Mach allowlist omits
+    in a hidden terminal; either editor also gets `/usr/bin/sftp` and
+    `/usr/bin/scp` when its provider enables upload); network to the tunnel port and, for VS Code, one
+    fixed forward port only, with no DNS (Seatbelt's `localhost` filter
+    matches any address of this Mac, so the profile scopes the port, not the
+    interface: the editor could listen on that one port on a LAN address of
+    this Mac, where other machines on that network can connect to it, or
+    reach that port there). The forward port is two
+    rules, bind/inbound on the local end and outbound to the remote end:
+    Seatbelt ORs the filters of one rule, and a single rule would let a
+    socket bound to that port reach every loopback service. The Mach allowlist omits
     the pasteboard, LaunchServices' database (so the editor cannot open apps,
     URLs or documents), Apple Events, the keychain and Security services,
     and TCC. Chromium's own sandbox cannot nest inside Seatbelt, so VS Code

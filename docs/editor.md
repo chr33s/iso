@@ -58,7 +58,8 @@ or in `~/.iso/config.jsonc`:
   reaches the editor;
 - a deny-by-default macOS Seatbelt profile: no access to your files, the
   keychain, the clipboard, other apps (no opening URLs or documents), other
-  local services or the internet;
+  local services or the internet (VS Code keeps one forward port, which the
+  profile cannot limit to loopback);
 - supervision: `iso` stays in the foreground and ends the session (editor,
   tunnel, key and profile) when you quit the editor, press Ctrl-C, or the
   instance stops or fails its readiness proof.

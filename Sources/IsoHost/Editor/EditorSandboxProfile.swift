@@ -41,9 +41,14 @@ package struct EditorSandboxPolicy: Sendable, Equatable {
     )
     rules.append(#"(allow network-outbound (remote ip "localhost:\#(tunnelPort)"))"#)
     if let forwardPort {
+      // Two rules: Seatbelt ORs the filters of one rule, and an outbound rule
+      // that also matched on the local end would open every loopback port to
+      // a socket bound to this one. `localhost` is any address of this Mac
+      // (Seatbelt has no loopback-only filter), so the port is scoped, not
+      // the interface.
       rules.append(
-        #"(allow network-bind network-inbound network-outbound (local ip "localhost:\#(forwardPort)") (remote ip "localhost:\#(forwardPort)"))"#
-      )
+        #"(allow network-bind network-inbound (local ip "localhost:\#(forwardPort)"))"#)
+      rules.append(#"(allow network-outbound (remote ip "localhost:\#(forwardPort)"))"#)
     }
     if terminal { rules.append(Self.terminalRules) }
     if fileTransfer {
