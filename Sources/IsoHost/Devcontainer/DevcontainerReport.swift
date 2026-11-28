@@ -47,9 +47,9 @@ package struct DevcontainerReport: Sendable, Equatable, Encodable {
     entries.append(Entry(key: key, status: status, source: source, value: value, note: note))
   }
 
-  /// Plain-text table for stderr. Widths are byte lengths, padding counts
-  /// characters (as the baseline's `{:<w$}`). Cells are untrusted: control
-  /// characters other than newline/tab, and format characters, show as `?`.
+  /// Plain-text table for stderr. Cells are untrusted and precede a consent
+  /// prompt: each stays on its own row (`tableCell`), so file content can
+  /// neither forge a row nor push the real ones off the screen.
   package func render() -> String {
     var out = ""
     if let sourcePath { out += "devcontainer.json: \(displaySafe(sourcePath))\n" }
@@ -63,13 +63,15 @@ package struct DevcontainerReport: Sendable, Equatable, Encodable {
     let headers = ["Key", "Status", "Source", "Value", "Note"]
     let rows = entries.map {
       [
-        displaySafe($0.key), $0.status.rawValue, $0.source.label, displaySafe($0.value),
-        displaySafe($0.note),
+        tableCell($0.key), $0.status.rawValue, $0.source.label, tableCell($0.value),
+        tableCell($0.note),
       ]
     }
-    var widths = headers.map(\.utf8.count)
+    var widths = headers.map(\.unicodeScalars.count)
     for row in rows {
-      for (index, cell) in row.enumerated() { widths[index] = max(widths[index], cell.utf8.count) }
+      for (index, cell) in row.enumerated() {
+        widths[index] = max(widths[index], min(cell.unicodeScalars.count, tablePadLimit))
+      }
     }
     func line(_ cells: [String]) {
       out += cells.enumerated().map { index, cell in
@@ -98,6 +100,32 @@ package struct DevcontainerReport: Sendable, Equatable, Encodable {
     try values.encode(ignoredPaths, forKey: .ignoredPaths)
   }
 
+}
+
+/// The longest table cell, in scalars; the rest is counted, not shown.
+let tableCellLimit = 256
+/// The widest a column is padded to: a longer cell overflows its own row
+/// instead of filling every other row with spaces.
+let tablePadLimit = 160
+
+/// `displaySafe` for one table cell: line breaks and tabs become `?` too
+/// (every Unicode line and paragraph separator included), and a long value
+/// is cut with the number of scalars left out.
+func tableCell(_ text: String) -> String {
+  var out = String.UnicodeScalarView()
+  var omitted = 0
+  for scalar in displaySafe(text).unicodeScalars {
+    guard out.count < tableCellLimit else {
+      omitted += 1
+      continue
+    }
+    let category = scalar.properties.generalCategory
+    let breaks =
+      scalar == "\n" || scalar == "\t" || category == .lineSeparator
+      || category == .paragraphSeparator
+    out.append(breaks ? "?" : scalar)
+  }
+  return omitted == 0 ? String(out) : String(out) + "… (+\(omitted))"
 }
 
 /// Replace control (other than newline and tab) and format characters so

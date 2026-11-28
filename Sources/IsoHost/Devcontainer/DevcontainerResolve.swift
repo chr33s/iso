@@ -207,13 +207,14 @@ package struct DevcontainerResolver: Sendable {
     }
     if prompts {
       // The preview: every requested workspace, environment, port, resource,
-      // Feature and command effect. Accepting it authorizes guest setup
-      // only; it grants no host capability beyond the configuration's.
+      // Feature and command effect. Accepting it authorizes guest setup and
+      // the listed loopback forwards, which the question names: a forward is
+      // a listener on this Mac that the guest answers.
       errorSink(translation.report.render() + "\n")
       translation.previewed = true
       guard
         try prompter.confirmDefaultYes(
-          "Apply the devcontainer settings shown above from \(displayPath)? (They grant no host capability.)"
+          "Apply the devcontainer settings shown above from \(displayPath)? (\(Self.hostEffect(of: translation)))"
         )
       else {
         if isLocal {
@@ -228,6 +229,26 @@ package struct DevcontainerResolver: Sendable {
       }
     }
     return translation
+  }
+
+  /// What accepting the preview changes on the host, for the question.
+  static func hostEffect(of translation: DevcontainerTranslation) -> String {
+    guard
+      let row = translation.report.entries.first(where: {
+        $0.key == "forwardPorts" && $0.status == .applied
+      })
+    else { return "They grant no host capability." }
+    // Setup opens none: its row counts the entries, which apply at start.
+    // Otherwise every port is named, however long the list: a cut one would
+    // open listeners the question did not show.
+    let opened = translation.forwardPorts.map {
+      $0.guest == $0.host ? String($0.guest) : "\($0.guest):\($0.host)"
+    }
+    let (ports, when) =
+      opened.isEmpty
+      ? (tableCell(row.value), " when the instance starts") : (opened.joined(separator: ","), "")
+    return
+      "forwardPorts (\(ports)) opens loopback listeners on this Mac that the guest answers\(when); they grant no other host capability."
   }
 
   func skipForStoredOptOut(_ options: DevcontainerOptions, displayPath: String) throws -> Bool {

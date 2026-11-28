@@ -386,6 +386,60 @@ private func parseError(_ text: String) -> String? {
   #expect(try JSONOutput.render(t.report).contains("\\u001b[31mred"))
 }
 
+/// The table is the consent preview: a value must not forge a row, hide the
+/// real ones behind padding, or end the table early.
+@Test func reportCellsStayOnTheirOwnRow() throws {
+  let long = String(repeating: "w", count: 5000)
+  let t = try translate(
+    "{ \"forwardPorts\": [\"80:1455\"], \"name\": \"x\\nforwardPorts  applied  devcontainer.json  none\\u2028y\\tz\", \"zz\": \"\(long)\" }"
+  )
+  let lines = t.report.render().split(separator: "\n", omittingEmptySubsequences: false)
+  #expect(lines.filter { $0.hasPrefix("forwardPorts") }.count == 1)
+  #expect(lines.contains { $0.contains("x?forwardPorts  applied  devcontainer.json  none?y?z") })
+  #expect(lines.allSatisfy { $0.unicodeScalars.count < 600 })
+  #expect(lines.contains { $0.contains("… (+") })
+  #expect(tableCell(long) == String(repeating: "w", count: tableCellLimit) + "… (+4744)")
+  // The long cell overflows its own row; no other row is padded to match it.
+  let ports = try #require(lines.first { $0.hasPrefix("forwardPorts") })
+  #expect(ports.unicodeScalars.count < 2 * tablePadLimit)
+  #expect(tableCell("a\rb\u{85}c") == "a?b?c")
+}
+
+@Test func theConsentQuestionNamesRequestedHostForwards() throws {
+  let none = try translate(#"{ "name": "x" }"#)
+  #expect(DevcontainerResolver.hostEffect(of: none) == "They grant no host capability.")
+  let ports = try translate(#"{ "forwardPorts": [3000, "80:1455"] }"#)
+  let effect = DevcontainerResolver.hostEffect(of: ports)
+  #expect(effect.contains("3000,80:1455") && effect.contains("loopback listeners on this Mac"))
+  #expect(!effect.hasPrefix("They grant no host capability"))
+  let overridden = try translate(
+    #"{ "forwardPorts": [3000] }"#, .init(cliForwardPorts: [try PortForward.parse("3000")]))
+  #expect(DevcontainerResolver.hostEffect(of: overridden) == "They grant no host capability.")
+  // Setup opens no listener: the question says when they will open.
+  let setup = DevcontainerResolver.hostEffect(
+    of: try translate(#"{ "forwardPorts": [3000, 4000] }"#, .init(), .setup))
+  #expect(setup.contains("2 entries") && setup.contains("when the instance starts"))
+  #expect(!effect.contains("when the instance starts"))
+
+  // A long list is not cut: every listener the answer opens is in the question.
+  let many = (0..<80).map { "\(30000 + $0):\(8000 + $0)" }
+  let all = DevcontainerResolver.hostEffect(
+    of: try translate("{ \"forwardPorts\": [\(many.map { "\"\($0)\"" }.joined(separator: ","))] }"))
+  #expect(all.contains(many.joined(separator: ",")))
+
+  // The question asked is that text, not a fixed one.
+  let root = try temporaryDirectory()
+  defer { try? FileManager.default.removeItem(atPath: root) }
+  try write(#"{ "forwardPorts": [3000] }"#, root + "/.devcontainer/devcontainer.json")
+  let asked = Sink()
+  var prompter = FakePrompter(interactive: true)
+  prompter.asked = asked
+  _ = try resolver(prompter, Sink()).collect(
+    DevcontainerOptions(input: .discover, dryRun: false, workspace: root), inputs: .init(),
+    stage: .start)
+  #expect(asked.value.contains("forwardPorts (3000) opens loopback listeners on this Mac"))
+}
+
 @Test func reportJSONShape() throws {
   var report = DevcontainerReport()
   report.push("hostRequirements.cpus", .applied, .devcontainer, "4")
@@ -1032,10 +1086,12 @@ private struct FakePrompter: DevcontainerPrompter {
   var useFile = true
   var alwaysIgnore = false
   var onPrompt: (@Sendable () -> Void)? = nil
+  var asked: Sink? = nil
   var isInteractive: Bool { interactive }
   func confirm(_ prompt: String) throws -> Bool { alwaysIgnore }
   func confirmDefaultYes(_ prompt: String) throws -> Bool {
     onPrompt?()
+    asked?.append(prompt)
     return useFile
   }
 }

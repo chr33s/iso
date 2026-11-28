@@ -12,13 +12,13 @@ isolate reads a **subset** of [devcontainer.json](https://containers.dev/) and m
 
 When you run `iso up <dir>`, `iso up --git-repo <url>`, or `iso setup --workspace <dir>`, isolate looks for `.devcontainer/devcontainer.json` in that workspace source (and in each mount host root, with the project directory winning ties). For `--git-repo` creation flows, isolate can discover `.devcontainer/devcontainer.json` from common GitHub repository URLs before creating the VM. `iso start --dry-run --workspace <dir>` also uses discovery as a translation preview; normal `iso start` only restarts stopped instances and does not create a VM or re-apply devcontainer changes.
 
-If a file is found, isolate prompts:
+If a file is found, isolate prints a per-key report showing exactly which devcontainer.json keys would take effect, which are overridden by CLI flags, and which are unsupported (`--devcontainer <path>` prints it too), then asks:
 
 ```
-Use devcontainer.json at <path>? [Y/n]
+Apply the devcontainer settings shown above from <path>? (They grant no host capability.) [Y/n]
 ```
 
-After your reply (or non-interactive escape hatches, below), isolate prints a per-key report showing exactly which devcontainer.json keys took effect, which were overridden by CLI flags, and which are unsupported.
+When `forwardPorts` would apply, the question names them instead (at `iso setup`, which opens none, their count and that they open at start): each is a loopback listener on this Mac that the guest answers, on a host port the file chose. Report cells are file content: each stays on one row (line breaks show as `?`, a long value is cut and counted).
 
 When a local `devcontainer.json` is applied while creating a VM, isolate records the file path and SHA-256 content hash in the instance state. Later `iso up` reconnects and `iso start` restarts compare the current file at that path with the recorded hash. If it changed or disappeared, isolate prints an informational warning and leaves the existing VM unchanged. Destroy and recreate the VM to apply creation-time changes such as `features`, `hostRequirements`, `image`/`build`, or `remoteUser`. Start-time values from the old file, including `containerEnv`, `forwardPorts`, and `postStartCommand`, are not re-applied automatically on restart.
 

@@ -80,10 +80,16 @@ Saved start-time grants (guest environment entries, port forwards) carry IDs
 and provenance in `<instance>/grants.json`; `security.revoked_grant_ids`
 withdraws one before the next handoff and the tombstone persists. A restart
 that fails after boot is stopped with its disk kept; if the stop cannot be
-confirmed the instance is fenced (`handoff-fence.json`) and gets no boot or
-workload until `iso stop` succeeds. A discovered devcontainer is parsed once
-and its translated effects are shown before you accept it; accepting grants no
-host capability.
+confirmed the instance is fenced (`handoff-fence.json`) and gets no boot,
+workload, new client key or relay endpoint until `iso stop` succeeds. A discovered devcontainer
+is parsed once and its translated effects are shown before you accept it.
+Accepting authorizes guest setup, the listed resource sizes and the
+`forwardPorts` that would apply: each is a loopback listener on this Mac that
+the guest answers, on a host port the file chose. The question names them (at
+`iso setup`, which opens none, their count and that they open at start). It
+grants no other host capability. Preview cells are untrusted: each stays on its own row (line
+breaks and tabs show as `?`, a long value is cut and counted), so file content
+cannot forge a row with a line break or pad the real ones off the screen.
 
 ## Taint sources (treat as untrusted)
 
