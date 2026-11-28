@@ -61,8 +61,8 @@ or in `~/.iso/config.jsonc`:
   local services or the internet (VS Code keeps one forward port, which the
   profile cannot limit to loopback);
 - supervision: `iso` stays in the foreground and ends the session (editor,
-  tunnel, key and profile) when you quit the editor, press Ctrl-C, or the
-  instance stops or fails its readiness proof.
+  tunnel, key and profile) when you quit the editor, press Ctrl-C, close the
+  terminal, or the instance stops or fails its readiness proof.
 
 The editor is verified before launch: owned by root or you, writable by no
 one else, and signed by the expected developer (Microsoft for VS Code, Zed

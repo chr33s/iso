@@ -30,8 +30,9 @@ package struct SandboxedEditorSession {
   }
 
   package func run() throws {
-    // Signals set a flag, so deferred cleanup always runs.
-    let guardian = Shutdown.install()
+    // Signals set a flag, so deferred cleanup always runs: a closed terminal
+    // too, or the editor and its enclave would outlive the session.
+    let guardian = Shutdown.install(.closedTerminalToo)
     defer { guardian.restore() }
     // Without the sandbox query a detached editor process could outlive
     // the session, so the session does not start.

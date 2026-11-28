@@ -513,13 +513,17 @@ an authenticated peer asks the editor to do. Design record:
     helper.
   - `iso` stays in the foreground: every ten seconds it re-proves the
     instance (running, same isolation-gate result, pinned target and filtered
-    handoff identity), and two consecutive failures, a closed tunnel, Ctrl-C
-    or the editor quitting end the session. Ending kills the editor's process
+    handoff identity), and two consecutive failures, a closed tunnel, Ctrl-C,
+    a closed terminal (SIGHUP) or the editor quitting end the session. Ending kills the editor's process
     tree and group, then every process of this user that the session's
     profile still confines, found with `sandbox_check` by a Mach-name rule
     only that profile grants (`EditorSessionSweep`), so a helper that left
     the tree with `setsid` is ended too; a later session does the same for
-    the enclave of an `iso` that was killed. It closes the tunnel, removes the key from `authorized_keys` (best
+    the enclave of an `iso` that was killed. Which `iso` owns an enclave is
+    recorded beside it (`owner-<id>`: pid and start time), outside what the
+    editor can write, and the sweep goes by those records: the editor cannot
+    keep its session from it by writing a record, forking into the recorded
+    pid, or removing or replacing its own enclave directory. It closes the tunnel, removes the key from `authorized_keys` (best
     effort: the guest may keep the line, but the private key is gone) and
     deletes the enclave.
   - `editor.allow` / `--editor-allow` widen the profile explicitly:

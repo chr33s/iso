@@ -6,6 +6,26 @@ import Testing
 
 @testable import IsoHost
 
+/// A scope that asks for it gives a closed terminal the same cleanup as
+/// Ctrl-C. Dispositions are read, not raised: the flag is process-wide and
+/// sticky. Other tests install and restore the same handlers, so one clean
+/// observation is enough.
+@Test func aClosedTerminalIsHandledLikeAnInterrupt() {
+  func handler(_ sig: Int32) -> Int {
+    var action = sigaction()
+    sigaction(sig, nil, &action)
+    return unsafeBitCast(action.__sigaction_u.__sa_handler, to: Int.self)
+  }
+  var trapped = false
+  for _ in 0..<50 where !trapped {
+    let scope = Shutdown.install(.closedTerminalToo)
+    let (interrupt, hangup) = (handler(SIGINT), handler(SIGHUP))
+    scope.restore()
+    trapped = hangup == interrupt && hangup != unsafeBitCast(SIG_DFL, to: Int.self)
+  }
+  #expect(trapped)
+}
+
 private func temporaryDirectory() throws -> String {
   let path = FileManager.default.temporaryDirectory.appending(
     path: "iso-host-\(UUID().uuidString)"

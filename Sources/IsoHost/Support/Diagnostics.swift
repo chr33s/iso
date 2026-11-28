@@ -35,7 +35,9 @@ package struct Diagnostics: Sendable {
   }
 
   package static let standardError: @Sendable (String) -> Void = { line in
-    FileHandle.standardError.write(Data((line + "\n").utf8))
+    // Not `write(_:)`, which raises when stderr is a closed terminal and
+    // would end iso before its cleanup.
+    try? FileHandle.standardError.write(contentsOf: Data((line + "\n").utf8))
   }
 
   package func log(_ level: Level, _ message: @autoclosure () -> String) {

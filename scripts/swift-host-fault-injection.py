@@ -2590,6 +2590,33 @@ FAULTS = [
      'rules.append(#"(allow network-outbound (remote ip "localhost:\\#(forwardPort)"))"#)',
      'rules.append(#"(allow network-outbound (local ip "localhost:\\#(forwardPort)") (remote ip "localhost:\\#(forwardPort)"))"#)',
      "theForwardPortDoesNotOpenOtherLoopbackPorts"),
+    # The confined editor writes everything inside its enclave; the record of
+    # which iso owns it must sit outside.
+    ("editor-owner-record-outside-enclave", "Sources/IsoHost/Editor/EditorEnclave.swift",
+     '    return (root as NSString).deletingLastPathComponent + "/" + ownerPrefix\n      + name.dropFirst(prefix.count)',
+     '    return root + "/owner" + String(name.prefix(0))',
+     "theEditorCannotMarkItsOwnEnclaveAsOwned"),
+    ("editor-owner-record-link-not-followed", "Sources/IsoHost/Editor/EditorEnclave.swift",
+     "    guard let bytes = try? readRegularFile(path, limit: 64) else { return nil }",
+     "    guard let bytes = try? readRegularFile((path as NSString).resolvingSymlinksInPath, limit: 64) else { return nil }",
+     "theEditorCannotMarkItsOwnEnclaveAsOwned"),
+    ("editor-session-traps-hangup", "Sources/IsoHost/Editor/SandboxedEditorSession.swift",
+     "    let guardian = Shutdown.install(.closedTerminalToo)",
+     "    let guardian = Shutdown.install()",
+     "aLostReadinessProofEndsTheEditorSession"),
+    ("editor-sweep-from-records", "Sources/IsoHost/Editor/EditorEnclave.swift",
+     "    for name in Set(recorded + names.filter { $0.hasPrefix(prefix) }).sorted() {",
+     "    for name in Set(names.filter { $0.hasPrefix(prefix) }).sorted() where recorded.count >= 0 {",
+     "theEditorCannotMarkItsOwnEnclaveAsOwned"),
+    ("editor-owner-pid-reuse", "Sources/IsoHost/Editor/EditorEnclave.swift",
+     "    var isRunning: Bool { Owner.of(pid) == self }",
+     "    var isRunning: Bool { Owner.of(pid) != nil }",
+     "staleEnclavesAreRemovedOnlyWhenTheirOwnerIsGone"),
+    # A closed terminal ends a session through the same cleanup as Ctrl-C.
+    ("shutdown-traps-hangup", "Sources/IsoHost/Processes/Shutdown.swift",
+     "      case .closedTerminalToo: [SIGINT, SIGTERM, SIGHUP]",
+     "      case .closedTerminalToo: [SIGINT, SIGTERM]",
+     "aClosedTerminalIsHandledLikeAnInterrupt"),
 ]
 
 

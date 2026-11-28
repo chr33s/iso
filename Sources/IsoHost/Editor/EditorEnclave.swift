@@ -27,6 +27,34 @@ package struct EditorEnclave: Sendable {
   package var alias: String { "iso-editor-" + id }
   /// The comment that marks this session's guest `authorized_keys` line.
   package var keyComment: String { "iso-editor-" + id }
+  /// The owning iso. It sits beside the enclave, not inside it: the
+  /// confined editor can write everything inside, and a session it could mark
+  /// as owned by a live process would never be swept.
+  var ownerRecord: String { Self.ownerRecord(of: root) }
+
+  /// A process by pid and the kernel's start time for it: the editor may
+  /// fork, and a later process that came to reuse the pid is not the owner.
+  struct Owner: Equatable {
+    let pid: pid_t
+    let startSeconds: UInt64
+    let startMicroseconds: UInt64
+
+    static func of(_ pid: pid_t) -> Owner? {
+      ProcessIdentity.startTime(pid).map {
+        Owner(pid: pid, startSeconds: $0.seconds, startMicroseconds: $0.microseconds)
+      }
+    }
+
+    var isRunning: Bool { Owner.of(pid) == self }
+    var record: String { "\(pid) \(startSeconds) \(startMicroseconds)\n" }
+  }
+
+  static let ownerPrefix = "owner-"
+  static func ownerRecord(of root: String) -> String {
+    let name = (root as NSString).lastPathComponent
+    return (root as NSString).deletingLastPathComponent + "/" + ownerPrefix
+      + name.dropFirst(prefix.count)
+  }
 
   /// `/private/tmp/iso-editor-<uid>`: must be a real `0700` directory owned
   /// by this user, so no other user can pre-create or watch it.
@@ -52,11 +80,19 @@ package struct EditorEnclave: Sendable {
       throw HostError(
         "The editor session directory \(root) is too long for the editor's Unix sockets")
     }
-    guard mkdir(root, 0o700) == 0 else { throw HostError.posix("Failed to create", root) }
+    guard let owner = Owner.of(getpid()) else {
+      throw HostError("Failed to read this process's start time")
+    }
     let enclave = EditorEnclave(root: root, id: id)
+    // The record first: a concurrent sweep must never see an enclave whose
+    // live owner is not yet recorded.
+    try AtomicFile.write(Array(owner.record.utf8), to: enclave.ownerRecord, mode: .atMost(0o600))
+    guard mkdir(root, 0o700) == 0 else {
+      let failure = HostError.posix("Failed to create", root)
+      unlink(enclave.ownerRecord)
+      throw failure
+    }
     do {
-      try AtomicFile.write(
-        Array("\(getpid())\n".utf8), to: root + "/owner", mode: .atMost(0o600))
       for directory in [
         enclave.home, enclave.temporary, enclave.data, enclave.extensions, enclave.ssh,
       ] {
@@ -71,25 +107,43 @@ package struct EditorEnclave: Sendable {
     return enclave
   }
 
-  /// Removes enclaves whose iso process is gone.
+  /// Ends and removes sessions whose iso process is gone. `parent` is the
+  /// verified sessions directory. The records name the sessions, not the
+  /// enclave directories: the editor can remove or replace its own root, and
+  /// a sweep that looked only for directories would then never end it. An
+  /// enclave with no record (an interrupted removal) is swept too.
   package static func removeStale(in parent: String) {
     guard let names = try? FileManager.default.contentsOfDirectory(atPath: parent) else { return }
-    for name in names where name.hasPrefix(prefix) {
+    let recorded = names.filter { $0.hasPrefix(ownerPrefix) }.map {
+      prefix + $0.dropFirst(ownerPrefix.count)
+    }
+    for name in Set(recorded + names.filter { $0.hasPrefix(prefix) }).sorted() {
       let root = parent + "/" + name
-      var status = stat()
-      guard lstat(root, &status) == 0, status.st_mode & S_IFMT == S_IFDIR,
-        status.st_uid == getuid()
-      else { continue }
-      let owner = (try? String(contentsOfFile: root + "/owner", encoding: .utf8))
-        .flatMap { pid_t($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
-      if let owner, owner > 0, kill(owner, 0) == 0 || errno == EPERM { continue }
+      if let owner = recordedOwner(ownerRecord(of: root)), owner.isRunning { continue }
       // An editor of a session whose iso was killed may still run.
       EditorSessionSweep.end(session: root)
+      // The record first: an interrupted removal leaves an enclave with no
+      // owner, which the next sweep removes.
+      unlink(ownerRecord(of: root))
       try? FileManager.default.removeItem(atPath: root)
     }
   }
 
+  /// The owner in a record: a small regular file, read without following a
+  /// link or waiting on a FIFO.
+  static func recordedOwner(_ path: String) -> Owner? {
+    guard let bytes = try? readRegularFile(path, limit: 64) else { return nil }
+    let fields = String(decoding: bytes, as: UTF8.self).split(separator: " ").map {
+      $0.trimmingCharacters(in: .newlines)
+    }
+    guard fields.count == 3, let pid = pid_t(fields[0]), pid > 0,
+      let seconds = UInt64(fields[1]), let microseconds = UInt64(fields[2])
+    else { return nil }
+    return Owner(pid: pid, startSeconds: seconds, startMicroseconds: microseconds)
+  }
+
   package func remove() {
+    unlink(ownerRecord)
     try? FileManager.default.removeItem(atPath: root)
   }
 

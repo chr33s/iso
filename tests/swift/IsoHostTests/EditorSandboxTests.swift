@@ -204,10 +204,66 @@ private func fakeBundle(_ root: String, version: String = "1.2.3") throws -> Str
   defer { try? FileManager.default.removeItem(atPath: parent) }
   let live = try EditorEnclave.create(in: parent)
   let dead = try EditorEnclave.create(in: parent)
-  try writeFile(dead.root + "/owner", "999999\n")
+  // A live pid that started at another time is a reused pid, not the owner.
+  try writeFile(dead.ownerRecord, "\(getpid()) 1 0\n")
   EditorEnclave.removeStale(in: parent)
   #expect(FileManager.default.fileExists(atPath: live.root))
+  #expect(FileManager.default.fileExists(atPath: live.ownerRecord))
   #expect(!FileManager.default.fileExists(atPath: dead.root))
+  #expect(!FileManager.default.fileExists(atPath: dead.ownerRecord))
+  live.remove()
+  #expect(try FileManager.default.contentsOfDirectory(atPath: parent).isEmpty)
+}
+
+/// The confined editor writes everything inside its enclave, so nothing
+/// there may keep the sweep away; and the record is read without following a
+/// link or blocking on a FIFO.
+@Test func theEditorCannotMarkItsOwnEnclaveAsOwned() throws {
+  let parent = try scratchDirectory("owner")
+  defer { try? FileManager.default.removeItem(atPath: parent) }
+  let claimed = try EditorEnclave.create(in: parent)
+  #expect(claimed.ownerRecord == parent + "/owner-" + claimed.id)
+  #expect(!claimed.ownerRecord.hasPrefix(claimed.root + "/"))
+  #expect(EditorEnclave.recordedOwner(claimed.ownerRecord) == EditorEnclave.Owner.of(getpid()))
+  #expect(EditorEnclave.recordedOwner(claimed.ownerRecord)?.isRunning == true)
+  let mine = try #require(EditorEnclave.Owner.of(getpid())).record
+  try writeFile(claimed.ownerRecord, "999999 1 0\n")
+  try writeFile(claimed.root + "/owner", mine)
+  EditorEnclave.removeStale(in: parent)
+  #expect(!FileManager.default.fileExists(atPath: claimed.root))
+
+  let linked = try EditorEnclave.create(in: parent)
+  // A record that would count if the link were followed.
+  try writeFile(parent + "/live", mine)
+  #expect(EditorEnclave.recordedOwner(parent + "/live")?.isRunning == true)
+  unlink(linked.ownerRecord)
+  try FileManager.default.createSymbolicLink(
+    atPath: linked.ownerRecord, withDestinationPath: parent + "/live")
+  #expect(EditorEnclave.recordedOwner(linked.ownerRecord) == nil)
+  let piped = try EditorEnclave.create(in: parent)
+  unlink(piped.ownerRecord)
+  #expect(mkfifo(piped.ownerRecord, 0o600) == 0)
+  #expect(EditorEnclave.recordedOwner(piped.ownerRecord) == nil)
+  try writeFile(parent + "/long", String(repeating: "1", count: 64))
+  #expect(EditorEnclave.recordedOwner(parent + "/long") == nil)
+  EditorEnclave.removeStale(in: parent)
+  #expect(!FileManager.default.fileExists(atPath: linked.root))
+  #expect(!FileManager.default.fileExists(atPath: piped.root))
+
+  // The editor can remove or replace its own root; the record still names
+  // the session, so it is swept whatever is there.
+  let replaced = try EditorEnclave.create(in: parent)
+  try FileManager.default.removeItem(atPath: replaced.root)
+  try writeFile(replaced.root, "not a directory")
+  let removed = try EditorEnclave.create(in: parent)
+  try FileManager.default.removeItem(atPath: removed.root)
+  for record in [replaced.ownerRecord, removed.ownerRecord] {
+    try writeFile(record, "999999 1 0\n")
+  }
+  EditorEnclave.removeStale(in: parent)
+  #expect(!FileManager.default.fileExists(atPath: replaced.root))
+  #expect(!FileManager.default.fileExists(atPath: replaced.ownerRecord))
+  #expect(!FileManager.default.fileExists(atPath: removed.ownerRecord))
 }
 
 @Test func theSessionsDirectoryMustBePrivateToThisUser() throws {
@@ -493,6 +549,13 @@ private struct SessionFixture {
   #expect(!fixture.editorAlive())
 }
 
+/// The handler installed for a signal, as an address to compare.
+private func disposition(_ signal: Int32) -> Int {
+  var action = sigaction()
+  sigaction(signal, nil, &action)
+  return unsafeBitCast(action.__sigaction_u.__sa_handler, to: Int.self)
+}
+
 @Test func aLostReadinessProofEndsTheEditorSession() throws {
   let fixture = try SessionFixture()
   defer { fixture.guest.remove() }
@@ -513,11 +576,19 @@ private struct SessionFixture {
     while !editorRunning(), ContinuousClock.now < deadline { Thread.sleep(forTimeInterval: 0.05) }
     healthy.withLock { $0 = false }
   }
+  // While the session runs a closed terminal reaches its cleanup like
+  // Ctrl-C: read from the dispositions, since raising it would stop the tests.
+  let hangupTrapped = Mutex(false)
   let error = try #require(throws: GuestHandoffFailure.self) {
     try fixture.session {
+      let hangup = disposition(SIGHUP)
+      if hangup == disposition(SIGINT), hangup != unsafeBitCast(SIG_DFL, to: Int.self) {
+        hangupTrapped.withLock { $0 = true }
+      }
       guard healthy.withLock({ $0 }) else { throw HostError("instance 'test' stopped") }
     }.run()
   }
+  #expect(hangupTrapped.withLock { $0 })
   #expect("\(error)".contains("readiness proof no longer holds"))
   #expect(ContinuousClock.now - start < .seconds(15))
   #expect(!fixture.editorAlive())

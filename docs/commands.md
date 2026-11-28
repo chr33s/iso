@@ -817,7 +817,7 @@ translation, and restart-only option checks. Every `iso up` option except
 alias and launches only the named editor; it never falls back to another one.
 By default the editor is a new, sandboxed instance that `iso` supervises: the
 command stays in the foreground until you quit the editor, the instance stops,
-or you press Ctrl-C.
+you press Ctrl-C or you close the terminal.
 
 | Flag | Description |
 |------|-------------|

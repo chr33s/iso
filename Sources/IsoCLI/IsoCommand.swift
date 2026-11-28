@@ -119,7 +119,9 @@ func run(_ body: () throws -> Void) throws {
     throw error
   } catch let exit as WorkloadExit {
     // The workload's own status, not iso's generic failure.
-    if !exit.reported { FileHandle.standardError.write(Data("Error: \(exit)\n".utf8)) }
+    if !exit.reported {
+      try? FileHandle.standardError.write(contentsOf: Data("Error: \(exit)\n".utf8))
+    }
     throw ExitCode(exit.status)
   } catch let error as IsoCore.ValidationError {
     throw ArgumentParser.ValidationError(error.message)
@@ -129,7 +131,10 @@ func run(_ body: () throws -> Void) throws {
   } catch {
     // Error chains can carry guest, runtime or registry text (remote stderr,
     // devcontainer keys): control characters never reach the terminal raw.
-    FileHandle.standardError.write(Data("Error: \(neutralizeControls("\(error)"))\n".utf8))
+    // Not `write(_:)`: it raises when the terminal has closed, and an
+    // interrupted command would abort instead of exiting.
+    try? FileHandle.standardError.write(
+      contentsOf: Data("Error: \(neutralizeControls("\(error)"))\n".utf8))
     throw ExitCode.failure
   }
 }
