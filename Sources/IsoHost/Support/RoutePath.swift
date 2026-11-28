@@ -1,7 +1,7 @@
 import IsoCore
 
-/// Paths that reach ssh's `ProxyCommand` (shell-run, `%`-expanded) or rsync's
-/// `-e` must be plain: `[A-Za-z0-9/._-]` only.
+/// Paths that reach ssh's `ProxyCommand` (shell-run, `%`-expanded) must be
+/// plain: `[A-Za-z0-9/._-]` only.
 package enum RoutePath {
   package static func requireSafe(_ path: String) throws {
     guard !path.isEmpty, path.unicodeScalars.allSatisfy({ $0 == "/" || isSafeNameCharacter($0) })

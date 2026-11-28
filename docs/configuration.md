@@ -664,7 +664,7 @@ session. Reopen the session after an identity change. Bootstrap preparation stay
 transport-only so brokers can start before they are required, while retaining
 its original egress/boot/policy/owner identity. Live administrative SSH and
 workspace-transfer targets carry process-local checks of the original composite
-identity; SSH/SCP, tar/rsync, hooks, editor launch and managed alias publication
+identity; SSH/SCP, tar, hooks, editor launch and managed alias publication
 check before using those targets. Readiness refusals abort hooks and agent
 updates instead of becoming ordinary guest-command warnings or unknown versions.
 Each local-model reverse tunnel started during the current boot joins the

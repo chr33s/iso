@@ -32,8 +32,8 @@ first to change creation-time choices such as transport, image, disk size, or
 extra mounts.
 
 `iso up` in copy mode tar-pipes the project into `/workspace` inside the
-guest over SSH. Both sides independently SHA-256-hash the tar stream. If the
-checksums diverge, the transfer aborts. isolate persists the host-to-guest path
+guest over SSH. A transfer whose `tar` or `ssh` ends with an error fails;
+the stream is not separately checksummed. isolate persists the host-to-guest path
 mapping in `workspace.json` so that later `push` and `pull` calls resolve paths
 automatically.
 
@@ -284,6 +284,6 @@ Pulls never request or install `.git` (see
 `.gitignore`: ignored guest paths outside the default exclusions are sent and
 count toward the stage budgets, and the review lists them.
 
-## Checksum verification
+## Transfer integrity
 
-Every tar-pipe transfer hashes the archive with SHA-256 on both the sending and receiving sides. A mismatch fails the transfer and reports both hash values. This detects truncated streams, network corruption, and disk errors.
+A tar-pipe transfer has no checksum of its own. It runs inside the pinned-host-key SSH session, which authenticates and integrity-protects the stream, and it fails when `tar` or `ssh` on either side ends with an error (a truncated stream is one). A pull is then validated as a tree before any of it is installed; see [What a stage may contain](#what-a-stage-may-contain).

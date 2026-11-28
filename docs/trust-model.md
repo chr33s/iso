@@ -49,7 +49,7 @@ user launched it.
 | Zone | Trust | Notes |
 |------|-------|-------|
 | Host user + `config.jsonc` | Trusted | `cmd:` values run arbitrary `/bin/sh -c` on the host (`CredentialResolver` in `Sources/IsoHost/Credentials/CredentialResolver.swift`), only when an operation needs the value — never merely by loading the configuration. The config file is a host code-execution surface; only the owner should write it. |
-| isolate process (host) | Trusted | Holds/relays secrets, constructs guest commands, drives `iso-sandbox`, `container build`, `ssh`, and `iso-proxy`. Every subprocess goes through `ProcessRunner` with an argv, never a shell string. |
+| isolate process (host) | Trusted | Holds/relays secrets, constructs guest commands, drives `iso-sandbox`, `container build`, `ssh`, and `iso-proxy`. Every subprocess goes through `ProcessRunner`, or `DetachedChild` for a child that outlives the call, with an argv, never a shell string. |
 | The guest VM | **Untrusted** | Agent-controlled. Anything it emits — file contents, paths, archive members, command output — is a taint source once it crosses back to the host. |
 | GitHub API / model endpoints / DNS | External | `api.github.com` (PAT probe, release metadata), the model endpoint. Reached over the network; authenticated where applicable. |
 | iso-ci companion → GitHub Actions service | External | Scale-set pools only (`iso-ci/`, separately installed): the host-side controller exchanges a runner registration token for an Actions service admin token and holds a message-session token. Both stay in controller memory and go only to `https` hosts under `.actions.githubusercontent.com` (no redirects); guests receive only the JIT runner configuration. Each job is gated on GitHub's run record before acquisition (elastic scale sets) or on assignment (non-elastic, where a refused or unvetted assigned job stops all new runners). Only an elastic scale set with `min_runners: 0` may opt into public repositories (fork pull requests refused, write-gated events or named actors only). |
@@ -168,7 +168,7 @@ user `env_forward` entries, and the VM SSH key. The invariants:
   (`ProcessRunner` stdin, the git-clone credential helper, `curl -H @-` in
   `GitHubAPI.swift` / `Update.swift` / `DevcontainerGitRepo.swift`). Never
   build a command line with the secret as an argument — it is visible in
-  `ps`/`/proc`. The one known exception is the macOS Keychain store step
+  `ps`/`/proc`. The one known exception for a user secret is the macOS Keychain store step
   (`security add-generic-password -w`, in `SecretStore.swift` and
   `ProxyProvisioning.swift`): the secret is on `security`'s argv while it
   runs, where a local process listing can see it. `security -i` would read
@@ -198,15 +198,16 @@ user `env_forward` entries, and the VM SSH key. The invariants:
   NUL fail before ssh starts. A PTY attach replaces a requested `TERM` with
   iso's normalized terminal type before encoding; non-PTY sessions and the
   remote agent launcher keep the requested `TERM`.
-- **No ambient SSH authority for guest transports.** Guest `ssh`, `scp` and
-  rsync's `-e` run with `-F none` (no `~/.ssh/config`: no `ProxyJump`,
+- **No ambient SSH authority for guest transports.** Guest `ssh` and `scp`
+  run with `-F none` (no `~/.ssh/config`: no `ProxyJump`,
   `LocalCommand`, `SendEnv` or forwards), `PermitLocalCommand=no`,
   `ForwardX11=no` and `IdentityAgent=none`, on top of the pinned host key.
-  Shipped (optimized) builds take `ssh`, `scp`, `rsync` and `tar` from
+  Shipped (optimized) builds take `ssh`, `scp` and `tar` from
   `/usr/bin` only, never `PATH`; debug builds keep `PATH` lookup for test
   doubles. `scp` runs its nested ssh through `-S` with that same pinned
-  path. rsync's `-e` is serialized for rsync's own tokenizer, and a word it
-  cannot carry intact (`'`, backslash or a control character) is refused.
+  path. iso itself never runs rsync (transfers are tar pipes); a path that
+  reaches ssh's shell-run `ProxyCommand` must be `[A-Za-z0-9/._-]` only
+  (`RoutePath`) and is refused otherwise.
   Every managed ssh runs a ProxyCommand with `SHELL=/bin/sh`, not the
   caller's shell. Control-master teardown (`-O exit`) runs with `-F none`
   and `ControlMaster=no`, so a missing or replaced socket fails instead of
@@ -240,7 +241,9 @@ user `env_forward` entries, and the VM SSH key. The invariants:
   `Sources/IsoCore/`) the runtime binaries (see
   [Apple sandbox backend](#apple-sandbox-backend)) and the editor's
   executable also follow.
-  Debug builds skip these checks.
+  Only release builds (`-D ISO_RELEASE_BUILD`, set by
+  `scripts/build-release.py --release`) make these companion checks: any
+  other build, a plain `swift build -c release` included, skips them.
 - **Source retrieval uses only selected credentials.** A guest clone and
   host devcontainer discovery share one decision (`GitHubSourceAuth`): an
   assigned or matching PAT entry, else `GITHUB_TOKEN` / `gh auth token`, in
@@ -341,7 +344,7 @@ user `env_forward` entries, and the VM SSH key. The invariants:
 
 - Every guest SSH connection pins the guest's host key. The options come from
   one place, `SSHTarget` (`Sources/IsoHost/Guest/SSH.swift`: `hostKeyOptions` and
-  `transportOptions` — the one list `ssh`, `scp`, and rsync's `-e` all derive
+  `transportOptions` — the one list `ssh` and `scp` derive
   from — and the `~/.ssh/config` block in `SSHConfig.swift`):
   `StrictHostKeyChecking=yes` against a per-instance `known_hosts`,
   `GlobalKnownHostsFile=/dev/null`, `HostKeyAlias=<machine>.iso`,
@@ -388,7 +391,11 @@ Design and status: [design/local-and-remote-hosts-spec.md](design/local-and-remo
   -o ClearAllForwardings=yes -- ALIAS 'AGENT_PATH' host-agent serve|relay --stdio`.
   `AGENT_PATH` is the user's enrollment choice (`AgentPath`: absolute,
   `[A-Za-z0-9/._-]`), never a project value. Request frames, relay preambles and
-  bearers travel on stdin only. A changed management host key is
+  bearers travel on stdin only. This is what the client runs, not something
+  the remote Mac enforces: iso installs no forced command, so the management
+  key is a login to that account, and the remote-v1 restrictions bound iso's
+  own client, not a holder of the key. Give an enrolled host a key you would
+  trust with that account. A changed management host key is
   `HOST_IDENTITY_CHANGED` with `layer: management`; a changed installation or
   owner reported by hello is the same code with `layer: application`. Neither
   re-enrolls automatically.
@@ -665,7 +672,7 @@ is read by other programs, so it is a disclosure boundary like stderr:
   new authority for an old prepared environment. No private key or serialized
   proof is added. Nonfiltered behavior and intentional bootstrap preparation stay
   unchanged. Live administrative and workspace-transfer targets also retain the
-  original proof in memory and check before SSH/SCP, tar/rsync, hook, editor and
+  original proof in memory and check before SSH/SCP, tar, hook, editor and
   managed-alias operations. Bootstrap first establishes pinned transport and
   egress, then retains transport-only identity during broker preparation, with
   composite proof required before releasing hooks and initial transfers. A
@@ -795,7 +802,13 @@ visible exception, not general host access.
   the SSH connection. Provider credentials stay in the provider broker;
   `egress: open` is invalid. A blind CONNECT to an approved host can still
   relay data to that host's operator; this is destination enforcement, not
-  information-flow control.
+  information-flow control. The destination is an address, not a TLS
+  identity: the companion dials an address the approved name resolved to and
+  relays opaque bytes, so it does not see or check the ClientHello's SNI.
+  When an approved name is served from addresses shared with other tenants
+  (a CDN or cloud front end), a guest can present another tenant's name
+  there and reach that tenant's service. Approve only names whose addresses
+  you would approve.
 - **A wildcard approves an operator's domain, not a name.** An allowlist
   entry `*.<suffix>` ([rule](configuration.md#egress)) admits every name
   below that suffix, so it trusts whoever controls that domain to place
@@ -825,7 +838,7 @@ exposure, and isolate verifies the effective configuration anyway
   [Linux guests with a display](#linux-guests-with-a-display)), and at most the one
   virtio-fs device `apple/containerization` always attaches, sharing no host
   directory (`VMDevices.requireExpected`). The runtime's `SandboxRecord` has no field for a host
-  mount, socket relay, published port, or agent forwarding, and its VM
+  mount, socket relay, published port, or agent forwarding, and a sandbox's VM
   configuration is built in one function (`Owner.machineConfiguration`) with
   kernel pseudo-filesystems only. Maintenance VMs are the only other Linux VM
   builder (`Maintenance.swift`): no interface, the disk being maintained as a

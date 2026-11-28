@@ -4,7 +4,7 @@ import Security
 
 /// Who must have signed a companion (`iso-proxy`, `iso-egress`) before a release
 /// build hands it a credential or capability; it must also pass `TrustedExecutable.verify`.
-/// Debug builds do not check (freshly built, unsigned companions).
+/// Other builds do not check (freshly built, unsigned companions).
 enum CompanionSigner: Equatable, Sendable {
   /// iso carries this team: the companion must carry a Developer ID
   /// signature of the same team.

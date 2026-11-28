@@ -212,7 +212,7 @@ All three need the instance stopped.
 
 `iso logs` (snapshot and `--follow`) replaces control characters in the guest's console output before printing it.
 
-Runtime and builder commands run with a cleared environment: only `HOME`, `USER`, `LOGNAME`, `TMPDIR`, locale, and a fixed `PATH` pass through. `SSH_AUTH_SOCK`, API and GitHub tokens, `DYLD_*`, and `CONTAINER_*` overrides are dropped. The launchd job that runs each owner gets a fixed environment of its own. Guest-bound `ssh`, `scp` and `rsync` likewise inherit only a minimal host environment plus the values isolate forwards, so a user's `SendEnv` patterns cannot leak an unrelated host variable.
+Runtime and builder commands run with a cleared environment: only `HOME`, `USER`, `LOGNAME`, `TMPDIR`, locale, and a fixed `PATH` pass through. `SSH_AUTH_SOCK`, API and GitHub tokens, `DYLD_*`, and `CONTAINER_*` overrides are dropped. The launchd job that runs each owner gets a fixed environment of its own. Guest-bound `ssh` and `scp` likewise inherit only a minimal host environment plus the values isolate forwards, so a user's `SendEnv` patterns cannot leak an unrelated host variable.
 
 ### Validation status
 

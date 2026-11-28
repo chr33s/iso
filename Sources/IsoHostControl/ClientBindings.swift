@@ -261,7 +261,7 @@ package final class ClientSessionCoordinator: Sendable {
     guard let executable = Bundle.main.executablePath else {
       throw HostError("cannot resolve the iso executable path")
     }
-    // These paths reach ssh's ProxyCommand (run by a shell) and rsync's -e.
+    // These paths reach ssh's ProxyCommand (run by a shell).
     for path in [executable, base, ClientSessionKey.path(config)] {
       try RoutePath.requireSafe(path)
     }
@@ -385,8 +385,8 @@ package struct RemoteListing: Sendable {
 }
 
 extension ClientSessionCoordinator {
-  /// The pinned guest route through this session's relay for ssh, scp, rsync and tar.
-  /// Refuses paths ssh could not carry unquoted in a ProxyCommand or rsync `-e`.
+  /// The pinned guest route through this session's relay for ssh, scp and tar.
+  /// Refuses paths ssh could not carry unquoted in a ProxyCommand.
   package func guestTarget(config: IsoConfig) throws -> SSHTarget {
     guard let executable = Bundle.main.executablePath else {
       throw HostError("cannot resolve the iso executable path")

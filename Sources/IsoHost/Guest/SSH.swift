@@ -107,7 +107,7 @@ package struct SSHTarget: Sendable, Equatable {
   }
 
   /// OpenSSH splits some option values on whitespace; quoting keeps a path
-  /// with a space whole in `-o`, rsync `-e` and `~/.ssh/config` alike.
+  /// with a space whole in `-o` and `~/.ssh/config` alike.
   package static func quoteValue(_ value: String) -> String {
     value.unicodeScalars.contains(where: { $0.properties.isWhitespace }) ? "\"\(value)\"" : value
   }
@@ -158,7 +158,7 @@ package struct SSHClient: Sendable {
   let runner: ProcessRunner
   package static let captureDeadline: Duration = .seconds(300)
 
-  /// Guest-bound `ssh`, `scp` and `rsync` inherit only this much host environment:
+  /// Guest-bound `ssh` and `scp` inherit only this much host environment:
   /// a user's `SendEnv` (with the guest's `AcceptEnv *`) would otherwise carry any
   /// host variable, such as a raw provider key, into the guest. Intended values are
   /// added back under generated aliases by `EnvForward`.

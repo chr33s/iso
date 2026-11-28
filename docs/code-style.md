@@ -165,6 +165,7 @@ If a primitive appears in one place and crosses no boundary, leave it alone.
 - **One subprocess launcher.** Every child process starts through
   `ProcessRunner` (`capture`, `stream`, `attached`, `pipeline`) with an explicit
   argv and environment, its own process group, deadlines and bounded output.
+  A child that must outlive the call starts through `DetachedChild`.
   Don't use `Process`, `posix_spawn` or `system` elsewhere. Secrets go on stdin
   or into the child's environment, never argv.
 - **No shell interpolation.** Guest shell commands are built with
