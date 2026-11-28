@@ -2639,6 +2639,11 @@ FAULTS = [
      '    ["-c", "safe.bareRepository=explicit", "-C", directory, "remote", "get-url", "origin"]',
      '    ["-C", directory, "remote", "get-url", "origin"]',
      "aReturnedBareRepositoryDoesNotNameTheWorkspaceOrigin"),
+    # The staged Codex config carries resolved MCP header secrets.
+    ("codex-staged-config-private", "Sources/IsoHost/Guest/BootstrapCodex.swift",
+     'to: staging.path + "/" + configFile, mode: .atMost(0o600))',
+     'to: staging.path + "/" + configFile, mode: .atMost(0o644))',
+     "codexMCPDefinitionsUseCodexKeys"),
     # A closed terminal ends a session through the same cleanup as Ctrl-C.
     ("shutdown-traps-hangup", "Sources/IsoHost/Processes/Shutdown.swift",
      "      case .closedTerminalToo: [SIGINT, SIGTERM, SIGHUP]",

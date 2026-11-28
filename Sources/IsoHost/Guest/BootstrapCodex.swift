@@ -200,9 +200,10 @@ enum CodexConfigFiles {
           serialized = "cli_auth_credentials_store = \"keyring\"\n" + serialized
         }
         do {
+          // Owner-only: the document can carry resolved MCP header secrets,
+          // and a killed iso leaves the staging directory behind.
           try AtomicFile.write(
-            Array(serialized.utf8), to: staging.path + "/" + configFile,
-            mode: .preserveExisting(default: 0o644))
+            Array(serialized.utf8), to: staging.path + "/" + configFile, mode: .atMost(0o600))
         } catch {
           throw ContextError("Failed to stage Codex \(configFile)", cause: error)
         }

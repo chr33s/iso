@@ -175,8 +175,12 @@ user `env_forward` entries, and the VM SSH key. The invariants:
   the same command on stdin, but iso does not use it yet. The exception is
   documented at both call sites and the secret never appears in isolate's
   messages. MCP server definitions (with resolved header secrets) reach
-  `claude mcp add-json` on stdin, not the ssh command line.
-- **Nothing else rides the SSH environment.** Guest-bound `ssh`/`scp`/`rsync`
+  `claude mcp add-json` on stdin, not the ssh command line. Codex's are
+  written into the staged `config.toml`: an owner-only file in a private
+  `0700` temporary directory that is removed after the transfer (a killed
+  iso leaves it behind). The anonymous GHCR pull token for devcontainer
+  Features is a second argv value (`curl -H`); it is not a user credential.
+- **Nothing else rides the SSH environment.** Guest-bound `ssh`/`scp`
   inherit only `PATH`, `HOME`, `USER`, `LOGNAME`, `TMPDIR`, `SHELL`, `TERM`,
   `LANG` and `LC_*` from the host, plus the variables isolate forwards on purpose.
   A user's own `SendEnv` (the guest accepts any) therefore cannot carry a raw

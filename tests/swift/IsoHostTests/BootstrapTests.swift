@@ -728,6 +728,9 @@ private func stageCodex(
   let headers = try #require(server["http_headers"]?.tableValue)
   #expect(headers["Authorization"] == .string("Bearer tok"))
   #expect(headers["X-Region"] == .string("eu"))
+  // The resolved header is on host disk until the transfer: owner-only.
+  var status = stat()
+  #expect(stat(staged.path + "/config.toml", &status) == 0 && status.st_mode & 0o077 == 0)
 
   let stdio = MCPServer.stdio(command: "srv", args: ["-v"], env: [:])
   #expect(
