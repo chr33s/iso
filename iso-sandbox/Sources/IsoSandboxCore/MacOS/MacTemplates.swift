@@ -505,9 +505,14 @@ struct BuildNetwork: @unchecked Sendable {
 
 /// Guest-authored text bound for host logs, errors and records.
 package enum GuestText {
-  /// Control characters (including newlines and ESC) replaced.
+  /// Control characters (including newlines and ESC) and format characters
+  /// (bidirectional overrides, zero-width marks) replaced.
   package static func printable(_ s: String) -> String {
-    String(s.unicodeScalars.map { $0.properties.generalCategory == .control ? "?" : Character($0) })
+    String(
+      s.unicodeScalars.map {
+        let category = $0.properties.generalCategory
+        return category == .control || category == .format ? "?" : Character($0)
+      })
   }
 
   /// `major.minor[.patch]` from a checked version string.

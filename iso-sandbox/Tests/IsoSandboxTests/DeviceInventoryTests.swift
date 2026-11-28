@@ -110,4 +110,23 @@ struct DeviceInventoryTests {
     #expect(accepted == Self.expected(.shared))
     #expect(stops.withLock { $0 } == 3)
   }
+
+  /// A maintenance VM mounts a guest-written disk: one found with a network
+  /// device is stopped before it starts.
+  @Test func aMaintenanceVMWithANetworkDeviceIsStopped() async throws {
+    let stops = Mutex(0)
+    do {
+      try await Owner.checkDevices(
+        named: "maintenance VM", mode: .brokered, read: { Self.expected(.shared) },
+        stop: { stops.withLock { $0 += 1 } })
+      Issue.record("a maintenance VM with a network device was accepted")
+    } catch {
+      #expect("\(error)".contains("maintenance VM stopped unbooted"))
+    }
+    #expect(stops.withLock { $0 } == 1)
+    try await Owner.checkDevices(
+      named: "maintenance VM", mode: .brokered, read: { Self.expected(.brokered) },
+      stop: { stops.withLock { $0 += 1 } })
+    #expect(stops.withLock { $0 } == 1)
+  }
 }

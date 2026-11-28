@@ -138,8 +138,9 @@ final class MacCoreAIProbeBox: @unchecked Sendable {
   static let retries = 12
   static let retryInterval: TimeInterval = 5
 
-  /// Runs on the helper link's thread, until the report covers `expecting`,
-  /// the retries run out, or the connection changes.
+  /// Runs on the helper link's network thread, until the report covers
+  /// `expecting`, the retries run out, or the guest boot changes. A helper
+  /// that reconnects meanwhile has its network applied after this returns.
   func probe(expecting: [MacAccelerator], log: (String) -> Void) {
     guard let link else { return }
     let boot = link.guestBoot
@@ -401,15 +402,16 @@ package enum MacOwner {
       await liveView.stop()
       await counts.record()
     }
-    let stopper = MacStopper(vm: vm, link: link, beforeStop: endLiveView) {
-      // The last resort, as a Linux owner's: the stop sequence did not end the VM
-      // in time.
-      // Exiting this process ends the VM; a clean exit is not restarted by launchd.
+    // The last resort, as a Linux owner's: the stop sequence did not end the VM
+    // in time.
+    // Exiting this process ends the VM; a clean exit is not restarted by launchd.
+    let forceExit: @Sendable () -> Void = {
       log("vm did not stop: exiting the owner to end the VM")
       try? FileManager.default.removeItem(at: livePath)
       unlink(controlPath.path)
       _exit(0)
     }
+    let stopper = MacStopper(vm: vm, link: link, beforeStop: endLiveView, forceExit: forceExit)
     Task { @MainActor in
       do {
         try await vm.start()
@@ -434,6 +436,13 @@ package enum MacOwner {
         }
         log("session expired at \(expiresAt): stopping")
         _ = await stopper.stop()
+      }
+      // The task above needs the concurrency pool. This thread does not: if
+      // the stop has not ended the owner by the time its own grace has
+      // passed, the session still ends.
+      ExitTimer.fire(at: expiresAt, after: MacStopper.exitGraceSeconds + 30) {
+        log("session expired at \(expiresAt) and the owner is still running")
+        forceExit()
       }
     }
     for sig in [SIGTERM, SIGINT] {
@@ -531,7 +540,7 @@ package enum MacOwner {
     guard link.isConnected, store.current.enrollment == .enrolled,
       let pinned = store.paths.loadPinnedHostKey()
     else { return false }
-    let reported = await Task.detached { link.status() }.value
+    let reported = await OffPool.run { link.status() }
     guard let reply = reported, reply.type == .statusReply, let got = reply.sshHostKey else {
       return false
     }
@@ -650,7 +659,7 @@ actor MacStopper {
   ) {
     self.init(forceExit: forceExit, beforeStop: beforeStop) {
       await vm.stop {
-        await Task.detached { link.requestShutdown() }.value
+        await OffPool.run { link.requestShutdown() }
       }
     }
   }
@@ -719,6 +728,23 @@ final class ExitTimer: Sendable {
     Thread.detachNewThread { [self] in
       Thread.sleep(forTimeInterval: seconds)
       if generation.withLock({ $0 == armed }) { fire() }
+    }
+  }
+
+  /// Fires `grace` after the host wall clock is seen to pass `deadline`,
+  /// re-read at least every 30 s so host sleep and clock changes count. The
+  /// grace runs from that sighting, not from the deadline: after a host
+  /// sleep the stop it backs up has only just begun. On a thread of its own:
+  /// it does not depend on the concurrency pool.
+  static func fire(
+    at deadline: Date, after grace: TimeInterval, _ fire: @escaping @Sendable () -> Void
+  ) {
+    Thread.detachNewThread {
+      while Date() < deadline {
+        Thread.sleep(forTimeInterval: min(30, max(0.05, deadline.timeIntervalSinceNow)))
+      }
+      Thread.sleep(forTimeInterval: grace)
+      fire()
     }
   }
 }

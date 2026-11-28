@@ -827,7 +827,10 @@ exposure, and isolate verifies the effective configuration anyway
   directory (`VMDevices.requireExpected`). The runtime's `SandboxRecord` has no field for a host
   mount, socket relay, published port, or agent forwarding, and its VM
   configuration is built in one function (`Owner.machineConfiguration`) with
-  kernel pseudo-filesystems only. Its one network field, `network`, can only
+  kernel pseudo-filesystems only. Maintenance VMs are the only other Linux VM
+  builder (`Maintenance.swift`): no interface, the disk being maintained as a
+  block device, and the same live check against the brokered inventory before
+  they start. The record's one network field, `network`, can only
   narrow reach: absent means vmnet shared (NAT) mode, `host_only` (from
   `egress: "none"`) means vmnet host mode with NAT44/NAT66, the DNS proxy,
   router advertisements and DHCP disabled, and `brokered` means no network
@@ -1160,7 +1163,12 @@ is untrusted, and the whole VM is the boundary.
   240 s after the stop sequence begins if the VM has not stopped by then. A
   stop request, TTL expiry or signal that arrives while the VM is still
   starting is held and runs once the start completes (the owner also exits
-  240 s after such a request if the start never completes).
+  240 s after such a request if the start never completes). Blocking helper
+  requests run on threads of their own, never on the concurrency pool the
+  stop and expiry tasks use; a request waits for an earlier one only within
+  its own timeout; one thread applies the network however often the helper
+  reconnects; and a separate thread exits the owner 270 s after it sees the
+  session deadline pass, if the owner is still running.
 - **Host CLI.** `iso` hands out a macOS guest only after
   `IsolationGate.verifyMacEffective` accepts the owner's report: the record's
   owner, template, network mode and resources; one display; no shares,

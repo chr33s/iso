@@ -27,13 +27,23 @@ package enum Owner {
     of id: SandboxID, mode: NetworkMode, display: DisplayMode = .headless,
     read: () async throws -> VMDevices, stop: () async -> Void
   ) async throws -> VMDevices {
+    try await checkDevices(
+      named: "sandbox \(id)", mode: mode, display: display, read: read, stop: stop)
+  }
+
+  /// The same check for a VM that is no sandbox (a maintenance VM).
+  @discardableResult
+  static func checkDevices(
+    named subject: String, mode: NetworkMode, display: DisplayMode = .headless,
+    read: () async throws -> VMDevices, stop: () async -> Void
+  ) async throws -> VMDevices {
     do {
       let devices = try await read()
       try devices.requireExpected(for: mode, display: display)
       return devices
     } catch {
       await stop()
-      throw SandboxError("sandbox \(id) stopped unbooted: \(error)")
+      throw SandboxError("\(subject) stopped unbooted: \(error)")
     }
   }
 

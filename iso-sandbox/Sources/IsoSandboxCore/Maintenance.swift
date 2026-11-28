@@ -224,8 +224,21 @@ package enum Maintenance {
       vm: Owner.machineResources(cpus: config.cpus, memoryBytes: config.memoryInBytes),
       configuration: config)
     try await container.create()
-    try await container.start()
-    let status = try await container.wait(timeoutInSeconds: 600)
+    // As for a sandbox: the live VM, not the configuration above, shows that
+    // the VM about to mount a guest-written disk has no network device (and
+    // nothing else a brokered sandbox may not have). It starts only then.
+    try await Owner.checkDevices(
+      named: "maintenance VM", mode: .brokered,
+      read: { try await VMDevices.read(container) }, stop: { try? await container.stop() })
+    let status: ExitStatus
+    do {
+      try await container.start()
+      status = try await container.wait(timeoutInSeconds: 600)
+    } catch {
+      // A start or wait that fails (the 600 s limit included) still ends the VM.
+      try? await container.stop()
+      throw error
+    }
     try? await container.stop()
     let log = String(decoding: out.data, as: UTF8.self)
     guard status.exitCode == 0 else {

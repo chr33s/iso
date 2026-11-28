@@ -378,6 +378,7 @@ private let binding = CUBinding(
 
 @Test func guestTextHasNoControlCharacters() {
   #expect(GuestText.printable("a\nb\u{1b}[2Jc") == "a?b?[2Jc")
+  #expect(GuestText.printable("a\u{202E}b\u{200B}c") == "a?b?c")
 }
 
 // MARK: - sandbox lifecycle refusals (no VM needed)
@@ -721,6 +722,51 @@ func aBoundedWriteToAPeerThatNeverReadsGivesUpAtTheDeadline() {
   #expect(!sent)
   #expect(ContinuousClock.now - started < .seconds(3))
   #expect(fcntl(fds[0], F_GETFL) & O_NONBLOCK == 0)
+}
+
+/// A guest that never answers holds one request for its whole timeout (30 s
+/// for the network request). A later request must give up after its own
+/// timeout, not wait behind it: the owner's `inspect` and stop paths call
+/// these.
+@Test(.timeLimit(.minutes(1)))
+func aQueuedHelperRequestWaitsNoLongerThanItsOwnTimeout() async {
+  let key = HelperKey.random()
+  let link = MacHelperLink(store: FakeStore(enrolled: true, key: key), log: { _ in })
+  var guests: [GuestEnd] = []
+  defer { for guest in guests { close(guest.fd) } }
+  for generation in 1...3 {
+    guard var guest = connect(link) else {
+      Issue.record("socketpair")
+      return
+    }
+    _ = guest.hello(boot: "B", enrolled: true, key: key)
+    #expect(await waitFor { link.generation >= generation && link.isConnected })
+    // The first connection's network request stays unanswered and in flight
+    // while the guest reconnects.
+    if generation == 1 { #expect(guest.read()?.type == .network) }
+    guests.append(guest)
+  }
+  let started = ContinuousClock.now
+  let acknowledged = await Task.detached { link.requestShutdown(timeout: 0.5) }.value
+  #expect(!acknowledged)
+  #expect(ContinuousClock.now - started < .seconds(5))
+}
+
+/// The session deadline's last resort is a wall-clock thread, not a task.
+@Test func theDeadlineBackstopFiresAtItsDeadlineAndNotBefore() async {
+  // A deadline already past (a host that slept through it) still leaves the
+  // stop its grace.
+  let fired = Mutex(0)
+  ExitTimer.fire(at: Date().addingTimeInterval(-600), after: 1) { fired.withLock { $0 += 1 } }
+  try? await Task.sleep(for: .milliseconds(200))
+  #expect(fired.withLock { $0 } == 0)
+  #expect(await waitFor { fired.withLock { $0 } == 1 })
+  let later = Mutex(false)
+  ExitTimer.fire(at: Date().addingTimeInterval(1.5), after: 0) { later.withLock { $0 = true } }
+  try? await Task.sleep(for: .milliseconds(500))
+  #expect(!later.withLock { $0 })
+  #expect(await waitFor { later.withLock { $0 } })
+  #expect(fired.withLock { $0 } == 1)
 }
 
 @Test(.timeLimit(.minutes(1)))

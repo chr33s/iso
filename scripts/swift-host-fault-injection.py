@@ -2662,6 +2662,27 @@ FAULTS = [
      "      case .closedTerminalToo: [SIGINT, SIGTERM, SIGHUP]",
      "      case .closedTerminalToo: [SIGINT, SIGTERM]",
      "aClosedTerminalIsHandledLikeAnInterrupt"),
+    # A guest that answers nothing must not hold later helper requests (the
+    # owner's inspect and stop paths) past their own timeout.
+    ("macos-helper-request-queue-deadline", "iso-sandbox/Sources/IsoSandboxCore/MacOS/MacHelperLink.swift",
+     "    guard requestLock.lock(before: entered.addingTimeInterval(timeout)) else { return nil }",
+     "    requestLock.lock()",
+     "aQueuedHelperRequestWaitsNoLongerThanItsOwnTimeout"),
+    # A session past its deadline ends even if the concurrency pool is held.
+    ("macos-deadline-backstop-waits", "iso-sandbox/Sources/IsoSandboxCore/MacOS/MacOwner.swift",
+     "      while Date() < deadline {", "      while false {",
+     "theDeadlineBackstopFiresAtItsDeadlineAndNotBefore"),
+    ("macos-deadline-backstop-grace", "iso-sandbox/Sources/IsoSandboxCore/MacOS/MacOwner.swift",
+     "      Thread.sleep(forTimeInterval: grace)\n", "",
+     "theDeadlineBackstopFiresAtItsDeadlineAndNotBefore"),
+    ("maintenance-vm-device-check-stops", "iso-sandbox/Sources/IsoSandboxCore/Owner.swift",
+     '      await stop()\n      throw SandboxError("\\(subject) stopped unbooted: \\(error)")',
+     '      throw SandboxError("\\(subject) stopped unbooted: \\(error)")',
+     "aMaintenanceVMWithANetworkDeviceIsStopped"),
+    ("runtime-guest-text-format-characters", "iso-sandbox/Sources/IsoSandboxCore/MacOS/MacTemplates.swift",
+     'return category == .control || category == .format ? "?" : Character($0)',
+     'return category == .control ? "?" : Character($0)',
+     "guestTextHasNoControlCharacters"),
 ]
 
 

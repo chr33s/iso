@@ -38,9 +38,12 @@ package final class MacHelperLink: NSObject, VZVirtioSocketListenerDelegate, @un
   private var outstanding = 0
   private var lastRequest = 0
   private let replySignal = DispatchSemaphore(value: 0)
+  /// The one thread applying the network; `again` when a connection became
+  /// active during its current pass.
+  private enum NetworkApply { case idle, applying, again }
+  private var networkApply = NetworkApply.idle
 
-  /// Run on its own thread each time a connection becomes the active one,
-  /// after the network request is queued.
+  /// Run on the network thread after each network request.
   private let onActive: (@Sendable () -> Void)?
 
   package init(
@@ -61,8 +64,13 @@ package final class MacHelperLink: NSObject, VZVirtioSocketListenerDelegate, @un
   // MARK: requests on the active connection
 
   private func request(_ m: HelperMessage, timeout: TimeInterval) -> HelperMessage? {
-    requestLock.lock()
+    // The wait for an earlier request counts against this one's deadline: a
+    // guest that answers nothing delays a caller by `timeout`, not by the
+    // length of the queue.
+    let entered = Date()
+    guard requestLock.lock(before: entered.addingTimeInterval(timeout)) else { return nil }
     defer { requestLock.unlock() }
+    let timeout = max(0, timeout - Date().timeIntervalSince(entered))
     // A reply that arrived after an earlier request timed out must not
     // answer this one.
     while replySignal.wait(timeout: .now()) == .success {}
@@ -260,16 +268,34 @@ package final class MacHelperLink: NSObject, VZVirtioSocketListenerDelegate, @un
       "helper connected boot=\(GuestText.printable(boot)) build=\(GuestText.printable(hello.build ?? "?"))"
     )
     // Apply the static network every boot; the reader loop collects the ack.
-    var net = HelperMessage(type: .network)
-    net.network = store.network
-    Thread.detachNewThread { [self, net] in
-      let r = request(net, timeout: 30)
-      log(
-        "helper network \(r?.type == .ack ? "applied" : "failed: \(GuestText.printable(String((r?.message ?? "no reply").prefix(200))))")"
-      )
-      onActive?()
-    }
+    applyNetwork()
     return reader
+  }
+
+  /// Sends the network request for the connection that is active now, on one
+  /// thread however often the guest reconnects: a connection made while a
+  /// request is in flight is served by the same thread's next pass.
+  private func applyNetwork() {
+    let start = lock.withLock { () -> Bool in
+      defer { networkApply = networkApply == .idle ? .applying : .again }
+      return networkApply == .idle
+    }
+    guard start else { return }
+    Thread.detachNewThread { [self] in
+      repeat {
+        var net = HelperMessage(type: .network)
+        net.network = store.network
+        let r = request(net, timeout: 30)
+        log(
+          "helper network \(r?.type == .ack ? "applied" : "failed: \(GuestText.printable(String((r?.message ?? "no reply").prefix(200))))")"
+        )
+        onActive?()
+      } while lock.withLock({ () -> Bool in
+        let again = networkApply == .again
+        networkApply = again ? .applying : .idle
+        return again
+      })
+    }
   }
 
   /// Reads replies on the active connection until it closes.
