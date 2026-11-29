@@ -1,3 +1,4 @@
+import Containerization
 import Synchronization
 import Testing
 
@@ -128,5 +129,47 @@ struct DeviceInventoryTests {
       named: "maintenance VM", mode: .brokered, read: { Self.expected(.brokered) },
       stop: { stops.withLock { $0 += 1 } })
     #expect(stops.withLock { $0 } == 1)
+  }
+
+  /// The maintenance run starts its VM only after the live check, and stops
+  /// it on every path once created.
+  @Test func aMaintenanceVMIsCheckedBeforeItStartsAndAlwaysStopped() async throws {
+    struct Refused: Error {}
+    let steps = Mutex<[String]>([])
+    func boot(
+      network: NetworkMode, start: Bool = true, wait: Bool = true
+    ) -> MaintenanceBoot {
+      MaintenanceBoot(
+        create: { steps.withLock { $0.append("create") } },
+        devices: {
+          steps.withLock { $0.append("devices") }
+          return Self.expected(network)
+        },
+        start: {
+          steps.withLock { $0.append("start") }
+          if !start { throw Refused() }
+        },
+        wait: {
+          steps.withLock { $0.append("wait") }
+          if !wait { throw Refused() }
+          return ExitStatus(exitCode: 3)
+        },
+        stop: { steps.withLock { $0.append("stop") } })
+    }
+    func taken() -> [String] {
+      steps.withLock { taken in
+        defer { taken = [] }
+        return taken
+      }
+    }
+
+    #expect(try await boot(network: .brokered).run().exitCode == 3)
+    #expect(taken() == ["create", "devices", "start", "wait", "stop"])
+    await #expect(throws: SandboxError.self) { try await boot(network: .shared).run() }
+    #expect(taken() == ["create", "devices", "stop"])
+    await #expect(throws: Refused.self) { try await boot(network: .brokered, start: false).run() }
+    #expect(taken() == ["create", "devices", "start", "stop"])
+    await #expect(throws: Refused.self) { try await boot(network: .brokered, wait: false).run() }
+    #expect(taken() == ["create", "devices", "start", "wait", "stop"])
   }
 }

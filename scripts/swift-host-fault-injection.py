@@ -2679,6 +2679,23 @@ FAULTS = [
      '      await stop()\n      throw SandboxError("\\(subject) stopped unbooted: \\(error)")',
      '      throw SandboxError("\\(subject) stopped unbooted: \\(error)")',
      "aMaintenanceVMWithANetworkDeviceIsStopped"),
+    # The maintenance VM's live check comes before its start, and a failed
+    # start or wait still stops it.
+    ("maintenance-vm-checked-before-start", "iso-sandbox/Sources/IsoSandboxCore/Maintenance.swift",
+     "    try await create()\n", "    try await create()\n    try await start()\n",
+     "aMaintenanceVMIsCheckedBeforeItStartsAndAlwaysStopped"),
+    ("maintenance-vm-failed-start-stops", "iso-sandbox/Sources/IsoSandboxCore/Maintenance.swift",
+     "      await stop()\n      throw error\n", "      throw error\n",
+     "aMaintenanceVMIsCheckedBeforeItStartsAndAlwaysStopped"),
+    # Reconnects during a network request share one later pass.
+    ("macos-helper-network-one-thread", "iso-sandbox/Sources/IsoSandboxCore/MacOS/MacHelperLink.swift",
+     "    guard start else { return }\n", "    _ = start\n",
+     "reconnectsDuringANetworkRequestShareOneLaterPass"),
+    # Blocking helper calls hold no thread of the concurrency pool.
+    ("macos-off-pool-thread", "iso-sandbox/Sources/IsoSandboxCore/OffPool.swift",
+     "      Thread.detachNewThread { continuation.resume(returning: work()) }",
+     "      continuation.resume(returning: work())",
+     "blockingWorkOffThePoolLeavesThePoolFree"),
     ("runtime-guest-text-format-characters", "iso-sandbox/Sources/IsoSandboxCore/MacOS/MacTemplates.swift",
      'return category == .control || category == .format ? "?" : Character($0)',
      'return category == .control ? "?" : Character($0)',

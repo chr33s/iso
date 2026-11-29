@@ -45,14 +45,17 @@ package final class MacHelperLink: NSObject, VZVirtioSocketListenerDelegate, @un
 
   /// Run on the network thread after each network request.
   private let onActive: (@Sendable () -> Void)?
+  /// How long one network request waits for its ack.
+  private let networkTimeout: TimeInterval
 
   package init(
     store: any MacEnrollmentStore, log: @escaping @Sendable (String) -> Void,
-    onActive: (@Sendable () -> Void)? = nil
+    onActive: (@Sendable () -> Void)? = nil, networkTimeout: TimeInterval = 30
   ) {
     self.store = store
     self.log = log
     self.onActive = onActive
+    self.networkTimeout = networkTimeout
   }
 
   package var guestBoot: String? { lock.withLock { _guestBoot } }
@@ -285,7 +288,7 @@ package final class MacHelperLink: NSObject, VZVirtioSocketListenerDelegate, @un
       repeat {
         var net = HelperMessage(type: .network)
         net.network = store.network
-        let r = request(net, timeout: 30)
+        let r = request(net, timeout: networkTimeout)
         log(
           "helper network \(r?.type == .ack ? "applied" : "failed: \(GuestText.printable(String((r?.message ?? "no reply").prefix(200))))")"
         )

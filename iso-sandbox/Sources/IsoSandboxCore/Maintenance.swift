@@ -21,6 +21,35 @@ package struct MaintenanceArtifact: Codable, Sendable {
   package var disk: String
 }
 
+/// The order a maintenance VM is driven in, apart from building it.
+struct MaintenanceBoot {
+  var create: () async throws -> Void
+  var devices: () async throws -> VMDevices
+  var start: () async throws -> Void
+  var wait: () async throws -> ExitStatus
+  var stop: () async -> Void
+
+  func run() async throws -> ExitStatus {
+    try await create()
+    // As for a sandbox: the live VM, not its configuration, shows that the
+    // VM about to mount a guest-written disk has no network device (and
+    // nothing else a brokered sandbox may not have). It starts only then.
+    try await Owner.checkDevices(
+      named: "maintenance VM", mode: .brokered, read: devices, stop: stop)
+    let status: ExitStatus
+    do {
+      try await start()
+      status = try await wait()
+    } catch {
+      // A start or wait that fails (the 600 s limit included) still ends the VM.
+      await stop()
+      throw error
+    }
+    await stop()
+    return status
+  }
+}
+
 /// Offline disk maintenance in a short-lived VM.
 /// The VM boots from a throwaway APFS clone of the artifact with no network; the target disk is
 /// data only and none of its programs run.
@@ -223,23 +252,13 @@ package enum Maintenance {
       "m-\(UUID().uuidString.prefix(12).lowercased())", rootfs: rootfs, vmm: vmm,
       vm: Owner.machineResources(cpus: config.cpus, memoryBytes: config.memoryInBytes),
       configuration: config)
-    try await container.create()
-    // As for a sandbox: the live VM, not the configuration above, shows that
-    // the VM about to mount a guest-written disk has no network device (and
-    // nothing else a brokered sandbox may not have). It starts only then.
-    try await Owner.checkDevices(
-      named: "maintenance VM", mode: .brokered,
-      read: { try await VMDevices.read(container) }, stop: { try? await container.stop() })
-    let status: ExitStatus
-    do {
-      try await container.start()
-      status = try await container.wait(timeoutInSeconds: 600)
-    } catch {
-      // A start or wait that fails (the 600 s limit included) still ends the VM.
-      try? await container.stop()
-      throw error
-    }
-    try? await container.stop()
+    let status = try await MaintenanceBoot(
+      create: { try await container.create() },
+      devices: { try await VMDevices.read(container) },
+      start: { try await container.start() },
+      wait: { try await container.wait(timeoutInSeconds: 600) },
+      stop: { try? await container.stop() }
+    ).run()
     let log = String(decoding: out.data, as: UTF8.self)
     guard status.exitCode == 0 else {
       // The output is guest-authored (e2fsck on a guest-written filesystem):

@@ -752,6 +752,77 @@ func aQueuedHelperRequestWaitsNoLongerThanItsOwnTimeout() async {
   #expect(ContinuousClock.now - started < .seconds(5))
 }
 
+/// Reconnects while a network request is in flight are served by the same
+/// thread's next pass, on the connection active then: one request per pass,
+/// not one per connection queued behind the first.
+@Test(.timeLimit(.minutes(1)))
+func reconnectsDuringANetworkRequestShareOneLaterPass() async {
+  let key = HelperKey.random()
+  let passes = Mutex(0)
+  let link = MacHelperLink(
+    store: FakeStore(enrolled: true, key: key), log: { _ in },
+    onActive: { passes.withLock { $0 += 1 } }, networkTimeout: 1)
+  var guests: [GuestEnd] = []
+  defer { for guest in guests { close(guest.fd) } }
+  for generation in 1...3 {
+    guard var guest = connect(link) else {
+      Issue.record("socketpair")
+      return
+    }
+    _ = guest.hello(boot: "B", enrolled: true, key: key)
+    #expect(await waitFor { link.generation >= generation && link.isConnected })
+    // The first pass's request stays unanswered until it times out.
+    if generation == 1 { #expect(guest.read()?.type == .network) }
+    guests.append(guest)
+  }
+  // The last connection acks every network request it gets, until the
+  // link has been quiet for longer than a pass could wait.
+  let fd = guests[2].fd
+  let requests = await Task.detached { () -> Int in
+    var last = GuestEnd(fd: fd)
+    var count = 0
+    while let m = last.read(), m.type == .network {
+      count += 1
+      var ack = HelperMessage(type: .ack)
+      ack.id = m.id
+      last.send(ack)
+    }
+    return count
+  }.value
+  #expect(requests == 1)
+  #expect(passes.withLock { $0 } == 2)
+}
+
+/// Blocking work handed to `OffPool` holds no thread of the concurrency
+/// pool: more of it than the pool has threads still leaves a task able to run.
+@Test(.timeLimit(.minutes(1)))
+func blockingWorkOffThePoolLeavesThePoolFree() async {
+  let width = ProcessInfo.processInfo.activeProcessorCount + 2
+  let release = DispatchSemaphore(value: 0)
+  // Whether the pool task ran, and whether it ran only after the release.
+  let ran = Mutex((done: false, late: false))
+  let released = Mutex(false)
+  // Released once a pool task has run, or after 5 s so a held pool ends too.
+  Thread.detachNewThread {
+    let deadline = Date().addingTimeInterval(5)
+    while !ran.withLock({ $0.done }), Date() < deadline { usleep(10_000) }
+    released.withLock { $0 = true }
+    for _ in 0..<width { release.signal() }
+  }
+  await withTaskGroup(of: Void.self) { group in
+    for _ in 0..<width {
+      group.addTask { await OffPool.run { release.wait() } }
+    }
+    group.addTask {
+      try? await Task.sleep(for: .milliseconds(200))
+      let late = released.withLock { $0 }
+      ran.withLock { $0 = (done: true, late: late) }
+    }
+  }
+  let outcome = ran.withLock { $0 }
+  #expect(outcome.done && !outcome.late)
+}
+
 /// The session deadline's last resort is a wall-clock thread, not a task.
 @Test func theDeadlineBackstopFiresAtItsDeadlineAndNotBefore() async {
   // A deadline already past (a host that slept through it) still leaves the
