@@ -828,9 +828,3 @@ package func randomHex(_ count: Int) -> String {
   arc4random_buf(&bytes, count)
   return bytes.map { String(format: "%02x", $0) }.joined()
 }
-
-package func utcTimestamp(_ date: Date = Date()) -> String {
-  let formatter = ISO8601DateFormatter()
-  formatter.formatOptions = [.withInternetDateTime]
-  return formatter.string(from: date)
-}

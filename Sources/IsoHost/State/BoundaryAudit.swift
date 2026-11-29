@@ -112,7 +112,7 @@ package enum BoundaryAudit {
 
     func json(at time: Date) -> OutputJSON {
       var members: [(String, OutputJSON)] = [
-        ("time", .string(ISO8601DateFormatter().string(from: time))), ("event", .string(kind)),
+        ("time", .string(utcTimestamp(time))), ("event", .string(kind)),
       ]
       switch self {
       case .boot(let egress, let proxyMode, let proxied, let secrets, let references, let ttl):

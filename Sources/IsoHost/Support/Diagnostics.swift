@@ -42,10 +42,8 @@ package struct Diagnostics: Sendable {
 
   package func log(_ level: Level, _ message: @autoclosure () -> String) {
     guard level <= threshold else { return }
-    let formatter = ISO8601DateFormatter()
-    formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
     // Messages can embed guest-authored text (hook and transfer errors).
-    sink("\(formatter.string(from: Date())) \(level.label) iso: \(neutralizeControls(message()))")
+    sink("\(utcTimestampWithFraction()) \(level.label) iso: \(neutralizeControls(message()))")
   }
 
   package func warn(_ message: @autoclosure () -> String) { log(.warn, message()) }
