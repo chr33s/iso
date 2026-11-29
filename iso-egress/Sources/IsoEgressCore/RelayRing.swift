@@ -48,12 +48,20 @@ package struct RelayRing {
   }
 
   /// Copies the held bytes, oldest first, into larger storage. Amortized:
-  /// capacity at least doubles, and only while the queue is filling.
+  /// capacity at least doubles, and only while the queue is filling. Bulk
+  /// copies, not element-wise appends: growth sits on every new tunnel's path.
   private mutating func grow(toHold needed: Int) {
     let head = min(count, storage.count - start)
-    var next = Array(storage[start..<(start + head)])
-    next += storage[0..<(count - head)]
-    next += repeatElement(0, count: max(needed, storage.count * 2, 4096) - count)
+    let tail = count - head
+    var next = [UInt8](repeating: 0, count: max(needed, storage.count * 2, 4096))
+    // Both source ranges lie inside storage, and next holds count bytes or more.
+    next.withUnsafeMutableBufferPointer { out in
+      storage.withUnsafeBufferPointer { held in
+        _ = unsafe out.update(fromContentsOf: held[start..<(start + head)])
+        _ = unsafe UnsafeMutableBufferPointer(rebasing: out[head..<count])
+          .update(fromContentsOf: held[0..<tail])
+      }
+    }
     storage = next
     start = 0
   }
