@@ -123,6 +123,9 @@ private func workloadLaunchesKeepTheirStdinPolicy(launch: WorkloadLaunch) throws
   let guest = try FakeGuest()
   defer { guest.remove() }
   let seen = guest.root + "/stdin"
+  // Only the remote `cat` calls own their stdin pipe and drain it. The
+  // workload inherits the runner's stdin, which xctrace (or a terminal)
+  // leaves open, so draining it would never return.
   try writeFile(
     guest.root + "/bin/ssh",
     """
@@ -130,7 +133,8 @@ private func workloadLaunchesKeepTheirStdinPolicy(launch: WorkloadLaunch) throws
     case " $* " in *" -n "*) n=n ;; *) n=- ;; esac
     if [ /dev/stdin -ef /dev/null ]; then s=null; else s=other; fi
     echo "$n $s" >> '\(seen)'
-    cat > /dev/null
+    for remote; do :; done
+    case "$remote" in cat | "'cat'") cat > /dev/null ;; esac
 
     """, mode: 0o755)
   let client = guest.client
