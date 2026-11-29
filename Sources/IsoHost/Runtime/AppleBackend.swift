@@ -18,16 +18,21 @@ package final class AppleBackend: Sendable {
   private let runtimeFactory: @Sendable () throws(RuntimeError) -> SandboxRuntime
   /// Set only for the host service: the sole writer of service-managed instances.
   let serviceWriter: Bool
+  /// How long a booted Core AI sandbox waits for a guest report that covers
+  /// the requested kinds (the owner re-probes meanwhile).
+  let coreAIProbeWait: Duration
 
   package init(
     config: IsoConfig, environment: [String: String], executable: String?,
-    diagnostics: Diagnostics = Diagnostics(verbosity: 0)
+    diagnostics: Diagnostics = Diagnostics(verbosity: 0),
+    coreAIProbeWait: Duration = .seconds(20)
   ) {
     self.config = config
     self.environment = environment
     self.diagnostics = diagnostics
     self.executable = executable
     serviceWriter = false
+    self.coreAIProbeWait = coreAIProbeWait
     runtimeFactory = { () throws(RuntimeError) in
       try SandboxRuntime.open(config, environment: environment, executable: executable)
     }
@@ -36,6 +41,7 @@ package final class AppleBackend: Sendable {
   init(
     config: IsoConfig, environment: [String: String],
     diagnostics: Diagnostics = Diagnostics(verbosity: 0), serviceWriter: Bool = false,
+    coreAIProbeWait: Duration = .seconds(20),
     runtime: @escaping @Sendable () throws(RuntimeError) -> SandboxRuntime
   ) {
     self.config = config
@@ -43,6 +49,7 @@ package final class AppleBackend: Sendable {
     self.diagnostics = diagnostics
     executable = nil
     self.serviceWriter = serviceWriter
+    self.coreAIProbeWait = coreAIProbeWait
     runtimeFactory = runtime
   }
 
@@ -52,7 +59,7 @@ package final class AppleBackend: Sendable {
     let base = self
     return AppleBackend(
       config: config, environment: environment, diagnostics: diagnostics, serviceWriter: true,
-      runtime: { () throws(RuntimeError) in try base.runtime() })
+      coreAIProbeWait: coreAIProbeWait, runtime: { () throws(RuntimeError) in try base.runtime() })
   }
 
   func requireWriter(_ instance: Instance) throws {
@@ -75,7 +82,8 @@ package final class AppleBackend: Sendable {
     let base = self
     return AppleBackend(
       config: config, environment: environment, diagnostics: diagnostics,
-      serviceWriter: serviceWriter, runtime: { () throws(RuntimeError) in try base.runtime() })
+      serviceWriter: serviceWriter, coreAIProbeWait: coreAIProbeWait,
+      runtime: { () throws(RuntimeError) in try base.runtime() })
   }
 
   package func runtime() throws(RuntimeError) -> SandboxRuntime {

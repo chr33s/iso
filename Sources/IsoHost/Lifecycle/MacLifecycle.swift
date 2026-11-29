@@ -337,10 +337,6 @@ extension AppleBackend {
     }
   }
 
-  /// How long a boot, once SSH is ready, waits for a guest Core AI report
-  /// that covers the requested kinds (the owner re-probes meanwhile).
-  static let coreAIProbeWait: Duration = .seconds(20)
-
   /// `runtime` if it is the experimental build, else that build from its
   /// install locations; `apple_container.binary`, when set, is never
   /// second-guessed.
@@ -366,7 +362,7 @@ extension AppleBackend {
       BoundaryAudit.record(instance, .hostSecurityReduced, diagnostics: diagnostics)
     }
     guard let recorded = inspection.record.coreAI else { return }
-    let deadline = ContinuousClock.now + Self.coreAIProbeWait
+    let deadline = ContinuousClock.now + coreAIProbeWait
     while !CoreAIReport.covers(recorded, inspection.runtime?.coreAI),
       ContinuousClock.now < deadline
     {

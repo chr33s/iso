@@ -1260,7 +1260,9 @@ private final class CapturedLines: @unchecked Sendable {
   var lines: [String] { lock.withLock { values } }
 }
 
-private func capturing(_ install: FakeInstallation) -> (AppleBackend, CapturedLines) {
+private func capturing(
+  _ install: FakeInstallation, coreAIProbeWait: Duration = .seconds(20)
+) -> (AppleBackend, CapturedLines) {
   let captured = CapturedLines()
   let backend = AppleBackend(
     config: install.config,
@@ -1268,7 +1270,8 @@ private func capturing(_ install: FakeInstallation) -> (AppleBackend, CapturedLi
       "HOME": install.root, "PATH": "\(install.root)/bin:/usr/bin:/bin",
       "TMPDIR": NSTemporaryDirectory(),
     ],
-    executable: nil, diagnostics: Diagnostics(verbosity: 0) { captured.append($0) })
+    executable: nil, diagnostics: Diagnostics(verbosity: 0) { captured.append($0) },
+    coreAIProbeWait: coreAIProbeWait)
   return (backend, captured)
 }
 
@@ -1365,7 +1368,8 @@ private func capturing(_ install: FakeInstallation) -> (AppleBackend, CapturedLi
   try macCoreAISetup(install, image: image)
   try macMode(
     install, ["coreAIFeature": true, "attachedAccelerators": ["_VZMacCoreAIDeviceConfiguration"]])
-  let (backend, captured) = capturing(install)
+  // One re-probe, then the short report is final.
+  let (backend, captured) = capturing(install, coreAIProbeWait: .seconds(1))
   let exposed = try Instance.allocate(
     install.config, name: InstanceName("exposed"), image: image, workspacePath: nil)
   let error = try #require(throws: RuntimeError.self) {
