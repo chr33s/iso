@@ -193,8 +193,12 @@ private func bodyLimit(provider: String, declared: Int?, fixtures: URL) async th
       + String(repeating: "a", count: 64) + "\r\n\(framing)\r\n\r\n"
     try await guest.writeAndFlush(ByteBuffer(string: wire)).get()
     if declared == bodyCap {
+      // Byte i of the body is i % 251; every chunk is a slice of one period-
+      // aligned buffer rather than 64 MiB of per-byte closure calls.
+      let pattern = (0..<(65536 + 251)).map { UInt8($0 % 251) }
       for offset in stride(from: 0, to: bodyCap, by: 65536) {
-        let chunk = (0..<65536).map { UInt8((offset + $0) % 251) }
+        let phase = offset % 251
+        let chunk = pattern[phase..<(phase + 65536)]
         try await guest.writeAndFlush(ByteBuffer(bytes: chunk)).get()
         if offset == 0 {
           try await waitForLimitState("first body chunk did not reach upstream") {

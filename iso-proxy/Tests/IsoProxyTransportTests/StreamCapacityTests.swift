@@ -102,10 +102,22 @@ private func runStreamCapacity(measureMemory: Bool) async throws {
   let fixtures = try generateForwardingFixtures()
   defer { try? FileManager.default.removeItem(at: fixtures) }
   var observations: [[String: Any]] = []
-  for provider in ["anthropic", "openai"] {
-    observations.append(
-      contentsOf: try await streamCapacity(
-        provider: provider, fixtures: fixtures, measureMemory: measureMemory))
+  if measureMemory {
+    // Process RSS is the measured quantity, so providers run one at a time.
+    for provider in ["anthropic", "openai"] {
+      observations.append(
+        contentsOf: try decodeObservations(
+          await streamCapacity(provider: provider, fixtures: fixtures, measureMemory: true)))
+    }
+  } else {
+    // Each provider owns its group, servers and 256-slot budgets, so the
+    // two 31 s holds overlap.
+    async let anthropic = streamCapacity(
+      provider: "anthropic", fixtures: fixtures, measureMemory: false)
+    async let openai = streamCapacity(provider: "openai", fixtures: fixtures, measureMemory: false)
+    for encoded in try await [anthropic, openai] {
+      observations.append(contentsOf: try decodeObservations(encoded))
+    }
   }
   try recordEvidence(observations, name: "stream-capacity") {
     try ObservationContracts.streamCapacity($0, memory: measureMemory)
@@ -118,8 +130,14 @@ private func runStreamCapacity(measureMemory: Bool) async throws {
   }
 }
 
+private func decodeObservations(_ encoded: Data) throws -> [[String: Any]] {
+  try #require(try JSONSerialization.jsonObject(with: encoded) as? [[String: Any]])
+}
+
+/// The provider's observations, JSON-encoded so concurrent providers can hand
+/// them back across tasks.
 private func streamCapacity(provider: String, fixtures: URL, measureMemory: Bool) async throws
-  -> [[String: Any]]
+  -> Data
 {
   var observations: [[String: Any]] = []
   let ca = try NIOSSLCertificate.fromDERFile(fixtures.appendingPathComponent("forward_ca.der").path)
@@ -295,7 +313,7 @@ private func streamCapacity(provider: String, fixtures: URL, measureMemory: Bool
   await proxyChildren.closeAll()
   await upstreamChildren.closeAll()
   try await group.shutdownGracefully()
-  return observations
+  return try JSONSerialization.data(withJSONObject: observations)
 }
 
 private func openStreamGuest(

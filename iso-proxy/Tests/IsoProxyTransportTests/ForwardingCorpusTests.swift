@@ -67,13 +67,27 @@ private let repository: URL = {
   try Data((hash + "\n").utf8).write(to: evidence.file("corpus.sha256"))
   let fixtures = try generateForwardingFixtures()
   defer { try? FileManager.default.removeItem(at: fixtures) }
+  // Each case owns its event loop group, upstream and proxy, so cases run
+  // concurrently; the two stalled handshakes each wait out the 30 s deadline.
+  var byIndex: [Int: [String: Any]] = [:]
   var observations: [[String: Any]] = []
-  for item in cases {
-    observations.append(try await runForwardCase(item, fixtures: fixtures))
-    try JSONSerialization.data(
-      withJSONObject: observations, options: [.prettyPrinted, .sortedKeys]
-    )
-    .write(to: evidence.file("observations.json"), options: .atomic)
+  try await withThrowingTaskGroup(of: (Int, Data).self) { group in
+    for (index, item) in cases.enumerated() {
+      group.addTask {
+        let observation = try await runForwardCase(item, fixtures: fixtures)
+        return (index, try JSONSerialization.data(withJSONObject: observation))
+      }
+    }
+    // Evidence is rewritten in corpus order as each case lands.
+    for try await (index, encoded) in group {
+      byIndex[index] = try #require(
+        try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+      observations = byIndex.keys.sorted().compactMap { byIndex[$0] }
+      try JSONSerialization.data(
+        withJSONObject: observations, options: [.prettyPrinted, .sortedKeys]
+      )
+      .write(to: evidence.file("observations.json"), options: .atomic)
+    }
   }
   try ObservationContracts.forwarding(
     decodeRecords(
