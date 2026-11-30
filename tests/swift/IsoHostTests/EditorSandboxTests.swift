@@ -549,13 +549,6 @@ private struct SessionFixture {
   #expect(!fixture.editorAlive())
 }
 
-/// The handler installed for a signal, as an address to compare.
-private func disposition(_ signal: Int32) -> Int {
-  var action = sigaction()
-  sigaction(signal, nil, &action)
-  return unsafeBitCast(action.__sigaction_u.__sa_handler, to: Int.self)
-}
-
 @Test func aLostReadinessProofEndsTheEditorSession() throws {
   let fixture = try SessionFixture()
   defer { fixture.guest.remove() }
@@ -577,18 +570,17 @@ private func disposition(_ signal: Int32) -> Int {
     healthy.withLock { $0 = false }
   }
   // While the session runs a closed terminal reaches its cleanup like
-  // Ctrl-C: read from the dispositions, since raising it would stop the tests.
-  let hangupTrapped = Mutex(false)
-  let error = try #require(throws: GuestHandoffFailure.self) {
-    try fixture.session {
-      let hangup = disposition(SIGHUP)
-      if hangup == disposition(SIGINT), hangup != unsafeBitCast(SIG_DFL, to: Int.self) {
-        hangupTrapped.withLock { $0 = true }
-      }
-      guard healthy.withLock({ $0 }) else { throw HostError("instance 'test' stopped") }
-    }.run()
+  // Ctrl-C (aClosedTerminalIsHandledLikeAnInterrupt covers the scope).
+  let requested = Mutex<[Shutdown.Signals]>([])
+  var session = fixture.session {
+    guard healthy.withLock({ $0 }) else { throw HostError("instance 'test' stopped") }
   }
-  #expect(hangupTrapped.withLock { $0 })
+  session.installShutdown = { signals in
+    requested.withLock { $0.append(signals) }
+    return Shutdown.install(signals)
+  }
+  let error = try #require(throws: GuestHandoffFailure.self) { try session.run() }
+  #expect(requested.withLock { $0 } == [.closedTerminalToo])
   #expect("\(error)".contains("readiness proof no longer holds"))
   #expect(ContinuousClock.now - start < .seconds(15))
   #expect(!fixture.editorAlive())

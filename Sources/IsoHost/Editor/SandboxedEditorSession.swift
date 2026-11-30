@@ -21,6 +21,9 @@ package struct SandboxedEditorSession {
   var sandboxExec = "/usr/bin/sandbox-exec"
   /// Ends every process the session's profile confines, wherever it went.
   var endConfined: (String) -> Void = { EditorSessionSweep.end(session: $0) }
+  /// Installs the signal scope; tests observe the request without reading
+  /// process-wide dispositions that parallel scopes also change.
+  var installShutdown: (Shutdown.Signals) -> Shutdown.Guard = { Shutdown.install($0) }
 
   enum End {
     case exited
@@ -32,7 +35,7 @@ package struct SandboxedEditorSession {
   package func run() throws {
     // Signals set a flag, so deferred cleanup always runs: a closed terminal
     // too, or the editor and its enclave would outlive the session.
-    let guardian = Shutdown.install(.closedTerminalToo)
+    let guardian = installShutdown(.closedTerminalToo)
     defer { guardian.restore() }
     // Without the sandbox query a detached editor process could outlive
     // the session, so the session does not start.
