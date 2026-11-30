@@ -174,7 +174,7 @@ FAULTS = [
      'relayHalfCloseDrainsAndStillAllowsTheOppositeResponse'),
     ('relay-ring-wrap', 'let end = (start + count) % storage.count', 'let end = start + count',
      'relayRingKeepsOrderAcrossWrapGrowthAndPartialSends'),
-    ('relay-ring-growth-order', 'next += storage[0..<(count - head)]', 'next += storage[0..<0]',
+    ('relay-ring-growth-order', '.update(fromContentsOf: held[0..<tail])', '.update(fromContentsOf: held[0..<0])',
      'relayRingKeepsOrderAcrossWrapGrowthAndPartialSends'),
     ('relay-ring-failed-read', 'if wrote > 0 { count += wrote }', 'count += wrote',
      'relayRingCountsOnlyWhatTheSocketMoved'),
