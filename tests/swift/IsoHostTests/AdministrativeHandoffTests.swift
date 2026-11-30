@@ -324,6 +324,26 @@ func agentUpdatePreservesReadinessFailuresInsteadOfReportingUnknownOrContinuing(
       }, diagnostics: guest.sink.diagnostics)
   }
   #expect(lookups == 0)
+  // Readiness holds for the two install checks and is revoked at the
+  // version probe, which must not degrade it to an unknown version.
+  let checks = Mutex(0)
+  let probe = guest.target.validating {
+    let count = checks.withLock {
+      $0 += 1
+      return $0
+    }
+    guard count <= 2 else { throw HostError("agent version readiness revoked") }
+  }
+  #expect(throws: GuestHandoffFailure.self) {
+    _ = try AgentUpdate.check(
+      guest.client, SSHSession(target: probe), .init([.codex]),
+      latestCodexTag: {
+        lookups += 1
+        return "v1.0.0"
+      }, diagnostics: guest.sink.diagnostics)
+  }
+  #expect(lookups == 0)
+  #expect(checks.withLock { $0 } == 3)
   let state = Mutex(0)
   let late = guest.target.validating {
     let count = state.withLock {

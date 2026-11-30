@@ -131,6 +131,7 @@ import Testing
         tarArchive(
           [("a/b", [1])], extra: [tarHeader(name: "h", size: 0, type: "1", link: "a/\u{200C}/b")])
       ),
+      ("ignorable-only leading component", tarArchive([("\u{200C}/a", [1])])),
       ("ignorable-only name", tarArchive([("\u{200C}", [1])])),
       // A combining mark after `/` makes one `Character` of both, hiding the
       // separator from `Character`-based checks but not from the extractor.

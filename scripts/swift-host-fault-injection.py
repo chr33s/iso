@@ -2736,8 +2736,15 @@ def passed_count(result):
 
 
 def failed_a_test(result):
-    """A test ran and failed — not a compile error, which proves nothing."""
-    return result.returncode != 0 and "✘ Test " in result.stdout
+    """A test ran and failed or trapped — not a compile error, which proves nothing."""
+    if result.returncode == 0:
+        return False
+    if "✘ Test " in result.stdout:
+        return True
+    # A fault that makes the code under test trap kills the test process
+    # before Swift Testing reports the failing test.
+    output = result.stdout + result.stderr
+    return "◇ Test " in output and "exited with unexpected signal code" in output
 
 
 def anchor_problem(root, fault):

@@ -670,6 +670,9 @@ private func answerStatus(_ guest: inout GuestEnd, with key: String) -> Bool {
   stale.id = first
   stale.sshHostKey = "ssh-ed25519 " + Data(repeating: 1, count: 51).base64EncodedString()
   guest.send(stale)
+  // Give a waiter that wrongly took the stale reply time to return it
+  // before the genuine one could overwrite it.
+  try? await Task.sleep(for: .milliseconds(300))
   var genuine = HelperMessage(type: .statusReply)
   genuine.id = second
   genuine.sshHostKey = hostKey

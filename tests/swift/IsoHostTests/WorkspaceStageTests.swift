@@ -1,6 +1,7 @@
 import Foundation
 import IsoConfiguration
 import IsoCore
+import Synchronization
 import Testing
 
 @testable import IsoHost
@@ -568,7 +569,19 @@ private final class LockedBox: @unchecked Sendable {
   defer { f.cleanup() }
   let deep = Array(repeating: "d", count: StageBuilder.maxDepth + 2).joined(separator: "/")
   try f.write(deep + "/file", "x", in: f.tree)
-  let manifest = try f.build()
+  // The walk recurses once per level. The CLI runs it on the main thread's
+  // 8 MiB stack; under the address sanitizer, maxDepth frames overflow the
+  // 512 KiB stack of a Swift Testing cooperative thread.
+  let result = Mutex<Result<StageManifest, any Error>?>(nil)
+  let done = DispatchSemaphore(value: 0)
+  let thread = Thread {
+    result.withLock { $0 = Result { try f.build() } }
+    done.signal()
+  }
+  thread.stackSize = 8 << 20
+  thread.start()
+  done.wait()
+  let manifest = try #require(result.withLock { $0 }).get()
   #expect(!manifest.applicable)
   #expect(manifest.issues.contains { $0.contains("nested deeper") })
 }
