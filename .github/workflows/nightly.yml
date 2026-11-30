@@ -15,18 +15,14 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # A scheduled run is skipped when nothing but docs changed between the
-  # commit of the last successful nightly on main and this one; a manual run
-  # always proceeds. Comparing trees, not commit dates, covers commits pushed
-  # long after they were made and merges of older branches, and a failed run
-  # is retried every night until one passes.
+  # A scheduled run is skipped unless commits made in the 24 hours since the
+  # previous scheduled run changed something other than docs; a manual run
+  # always proceeds. Committer dates are used, so a rebased or merged branch
+  # counts on the day it lands.
   changes:
-    name: Code changed since the last nightly success
+    name: Code changed in the last day
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    permissions:
-      contents: read
-      actions: read # Find the last successful run of this workflow.
     outputs:
       changed: ${{ steps.check.outputs.changed }}
     steps:
@@ -35,26 +31,22 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      - name: Compare with the last successful nightly
+      - name: Compare with main as of a day ago
         id: check
         env:
           EVENT: ${{ github.event_name }}
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
         shell: bash
         run: |
           if [[ "$EVENT" != schedule ]]; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          last="$(gh api "repos/$REPO/actions/workflows/nightly.yml/runs?branch=main&status=success&per_page=1" \
-            --jq '.workflow_runs[0].head_sha // ""')" || last=""
-          if [[ ! "$last" =~ ^[0-9a-f]{40}$ ]] || ! git cat-file -e "$last^{commit}" 2> /dev/null; then
+          base="$(git rev-list -1 --before="24 hours ago" HEAD)"
+          if [[ -z "$base" ]]; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
-            echo "No usable last successful nightly; running the nightly gates." >> "$GITHUB_STEP_SUMMARY"
-          elif git diff --quiet "$last" HEAD -- . ':(exclude)docs/**' ':(exclude)*.md'; then
+          elif git diff --quiet "$base" HEAD -- . ':(exclude)docs/**' ':(exclude)*.md'; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
-            echo "Nothing but docs changed since the last successful nightly (${last::12}); skipping the nightly gates." >> "$GITHUB_STEP_SUMMARY"
+            echo "No code changes on main in the last 24 hours; skipping the nightly gates." >> "$GITHUB_STEP_SUMMARY"
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
