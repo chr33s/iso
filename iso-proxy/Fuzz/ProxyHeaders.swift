@@ -6,6 +6,8 @@ import IsoProxyCore
 /// host never pass, and exactly one injected credential and host are added.
 public enum ProxyHeadersHarness {
   static let secret = "fuzz-injected-credential"
+  /// Every credential header any provider uses: a guest's never passes.
+  static let credentials: Set<String> = ["authorization", "x-api-key", "x-goog-api-key"]
   static let hopByHop: Set<String> = [
     "connection", "proxy-connection", "keep-alive", "transfer-encoding", "te", "trailer",
     "upgrade", "proxy-authenticate", "proxy-authorization",
@@ -27,7 +29,9 @@ public enum ProxyHeadersHarness {
     require(
       response == headers.filter { !removed.contains($0.name.lowercased()) },
       "response keeps every other field in order")
-    for (provider, scheme) in [(Provider.anthropic, Injection.Scheme.xAPIKey), (.openai, .bearer)] {
+    for (provider, scheme) in [
+      (Provider.anthropic, Injection.Scheme.xAPIKey), (.openai, .bearer), (.google, .xGoogAPIKey),
+    ] {
       guard
         let injection = try? Injection(
           scheme: scheme, credential: Secret(secret), provider: provider),
@@ -36,13 +40,16 @@ public enum ProxyHeadersHarness {
         require(false, "a valid response list is a valid request list")
         return
       }
-      let credential = scheme == .xAPIKey ? "x-api-key" : "authorization"
-      let value = scheme == .xAPIKey ? secret : "Bearer " + secret
+      let (credential, value) =
+        switch scheme {
+        case .xAPIKey: ("x-api-key", secret)
+        case .bearer: ("authorization", "Bearer " + secret)
+        case .xGoogAPIKey: ("x-goog-api-key", secret)
+        }
       let names = request.map { $0.name.lowercased() }
       require(names.filter { $0 == "host" }.count == 1, "one host")
       require(request.contains(Header("host", provider.hostname)), "provider host")
-      require(
-        names.filter { $0 == "x-api-key" || $0 == "authorization" }.count == 1, "one credential")
+      require(names.filter { credentials.contains($0) }.count == 1, "one credential")
       require(request.last == Header(credential, value), "injected credential last")
       // The proxy's own host and credential are added after filtering, even
       // when the guest names them in `Connection`.
@@ -51,7 +58,8 @@ public enum ProxyHeadersHarness {
       require(
         Array(request.dropLast(2))
           == response.filter {
-            !["authorization", "x-api-key", "host"].contains($0.name.lowercased())
+            let name = $0.name.lowercased()
+            return name != "host" && !credentials.contains(name)
           }, "guest fields forwarded in order")
     }
   }
