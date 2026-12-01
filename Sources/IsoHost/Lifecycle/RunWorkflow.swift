@@ -99,47 +99,9 @@ package struct RunWorkflow {
           context.config, name: requestedName ?? (try disposableName()), workspace: directory,
           owner: owner)
         sessionRecord = record
-        let allocated = try Instance.allocate(
-          context.config, name: record.intendedName, image: planned.environment.image,
-          workspacePath: directory)
-        try RunSessionStore.writeMarker(allocated, record)
-        var creating = record
-        creating.state = .creating
-        try RunSessionStore.save(creating, config: context.config)
-        sessionRecord = creating
-        var options = CreationRequest(boot: try bootOptions())
-        options.boot.skipAgentBootstrap = planned.adapter.id == .none
-        options.workspaceDirectory = directory
-        do {
-          // READY-01 before any VM cost: another provider's proxy, which
-          // satisfies the start-time check, does not cover this adapter.
-          try lifecycle.agents.requireSelectedProvider(allocated, adapter: planned.adapter)
-          try lifecycle.startInstance(allocated, options)
-          guard let sidecar = try MachineSidecar.loadIfPresent(allocated) else {
-            throw HostError("disposable instance '\(allocated.name)' has no sandbox record")
-          }
-          try sidecar.markingDisposable().save(allocated)
-          creating.sandboxID = sidecar.machineID.rawValue
-          creating.state = .ready
-          try RunSessionStore.save(creating, config: context.config)
-          sessionRecord = creating
-        } catch {
-          lifecycle.agents.proxies.stopAll(allocated)
-          creating.state = .cleanupPending
-          do {
-            try lifecycle.backend.destroyInstance(allocated)
-            creating.cleanupOutcome = "start failed"
-            audit?.cleanup(creating.sessionID, .startFailed)
-          } catch let cleanup {
-            diagnostics.warn(
-              "Could not destroy disposable instance '\(allocated.name)' after its start failed: \(cleanup); run `iso run-cleanup --session \(creating.sessionID)`"
-            )
-            creating.cleanupOutcome = "destroy failed"
-            audit?.cleanup(creating.sessionID, .destroyFailed)
-          }
-          try? RunSessionStore.save(creating, config: context.config)
-          throw error
-        }
+        let (allocated, ready) = try createDisposable(
+          record, planned: planned, directory: directory, audit: audit)
+        sessionRecord = ready
         instance = allocated
       } else {
         var options = CreationRequest(boot: try bootOptions())
@@ -332,10 +294,77 @@ package struct RunWorkflow {
     }
   }
 
+  /// Allocates, marks and boots one disposable instance for `record`: the
+  /// one creation path of `iso run --rm` and each `iso run --fanout` branch.
+  /// A failed start destroys what it created, records why, and rethrows.
+  package func createDisposable(
+    _ record: RunSessionRecord, planned: AgentLaunchPlan, directory: String,
+    sharedInput: SharedWorkspaceInput? = nil, configuredForwards: Bool = true,
+    audit: AuditInvocation?
+  ) throws -> (Instance, RunSessionRecord) {
+    let allocated = try Instance.allocate(
+      context.config, name: record.intendedName, image: planned.environment.image,
+      workspacePath: directory)
+    try RunSessionStore.writeMarker(allocated, record)
+    var creating = record
+    creating.state = .creating
+    try RunSessionStore.save(creating, config: context.config)
+    var options = CreationRequest(boot: try bootOptions())
+    options.boot.skipAgentBootstrap = planned.adapter.id == .none
+    options.boot.configuredForwards = configuredForwards
+    options.workspaceDirectory = directory
+    options.sharedInput = sharedInput
+    do {
+      // READY-01 before any VM cost: another provider's proxy, which
+      // satisfies the start-time check, does not cover this adapter.
+      try lifecycle.agents.requireSelectedProvider(allocated, adapter: planned.adapter)
+      try lifecycle.startInstance(allocated, options)
+      guard let sidecar = try MachineSidecar.loadIfPresent(allocated) else {
+        throw HostError("disposable instance '\(allocated.name)' has no sandbox record")
+      }
+      try sidecar.markingDisposable().save(allocated)
+      creating.sandboxID = sidecar.machineID.rawValue
+      creating.state = .ready
+      try RunSessionStore.save(creating, config: context.config)
+      return (allocated, creating)
+    } catch {
+      lifecycle.agents.proxies.stopAll(allocated)
+      creating.state = .cleanupPending
+      do {
+        try lifecycle.backend.destroyInstance(allocated)
+        creating.cleanupOutcome = "start failed"
+        audit?.cleanup(creating.sessionID, .startFailed)
+      } catch let cleanup {
+        diagnostics.warn(
+          "Could not destroy disposable instance '\(allocated.name)' after its start failed: \(cleanup); run `iso run-cleanup --session \(creating.sessionID)`"
+        )
+        creating.cleanupOutcome = "destroy failed"
+        audit?.cleanup(creating.sessionID, .destroyFailed)
+      }
+      try? RunSessionStore.save(creating, config: context.config)
+      throw error
+    }
+  }
+
   func prepareHandoff(
     _ planned: AgentLaunchPlan, running: AppleBackend.Running, action: AuditFacts.StartAction,
     session record: RunSessionRecord?, started: ContinuousClock.Instant,
     report: (Event) -> Void
+  ) throws -> (WorkloadSession, AgentInvocation) {
+    let (ssh, invocation) = try workload(
+      planned, running: running, action: action, session: record?.sessionID, audit: audit,
+      headless: false)
+    report(
+      .handoff(
+        planned, running, created: action == .created, elapsed: ContinuousClock.now - started))
+    return (ssh, invocation)
+  }
+
+  /// The checked workload session and agent invocation for a running
+  /// instance, shared by `iso run` and fan-out branches (`headless`).
+  package func workload(
+    _ planned: AgentLaunchPlan, running: AppleBackend.Running, action: AuditFacts.StartAction,
+    session: RunSessionID?, audit: AuditInvocation?, headless: Bool
   ) throws -> (WorkloadSession, AgentInvocation) {
     let codexAccount =
       context.config.codexAuth == .chatgpt
@@ -362,14 +391,12 @@ package struct RunWorkflow {
             source: planned.source == .builtin ? .builtin : .installed,
             definitionHash: planned.definitionHash, adapterID: planned.adapter.id.rawValue,
             adapterContractVersion: planned.adapter.contractVersion),
-          session: record?.sessionID))
+          session: session))
     }
     let invocation = try AgentDispatch.invocation(
       plan: planned, passthrough: forwarded, guestUser: running.sidecar.guestUser,
-      codexAccount: codexAccount, stdinIsTerminal: isatty(0) == 1, stdoutIsTerminal: isatty(1) == 1)
-    report(
-      .handoff(
-        planned, running, created: action == .created, elapsed: ContinuousClock.now - started))
+      codexAccount: codexAccount, stdinIsTerminal: !headless && isatty(0) == 1,
+      stdoutIsTerminal: !headless && isatty(1) == 1, headless: headless)
     return (ssh, invocation)
   }
 
@@ -382,8 +409,8 @@ package struct RunWorkflow {
     try RunSessionStore.save(record, config: context.config)
     let decision = try RunSessionStore.reconcile(context.config, session: record, dryRun: false)
     switch decision {
-    case .leave(let message):
-      record.state = message.contains("pending staged pull") ? .retained : .cleanupPending
+    case .leave(let reason, let message):
+      record.state = reason == .pendingStage ? .retained : .cleanupPending
       record.cleanupOutcome = message
       try RunSessionStore.save(record, config: context.config)
       audit?.cleanup(record.sessionID, .deferred)
@@ -392,21 +419,12 @@ package struct RunWorkflow {
         throw HostError("agent succeeded but cleanup did not destroy the instance: \(message)")
       }
     case .destroy(let name):
-      let instance = try InstanceStore.resolve(context.config, name: name)
-      let credentials = ProxyState.ownedKeychainItems(instance)
-      lifecycle.agents.proxies.stopAll(instance)
       do {
-        try context.backend.destroyInstance(instance)
-        ProxyState.forget(credentials, keychain: keychain, diagnostics: diagnostics)
-        record.state = .completed
-        record.cleanupOutcome = "destroyed"
-        try RunSessionStore.save(record, config: context.config)
+        try RunSessionStore.destroy(
+          name, record: &record, lifecycle: lifecycle, keychain: keychain)
         audit?.cleanup(record.sessionID, .destroyed)
         report(.destroyed(name))
       } catch {
-        record.state = .cleanupPending
-        record.cleanupOutcome = "destroy failed"
-        try RunSessionStore.save(record, config: context.config)
         audit?.cleanup(record.sessionID, .destroyFailed)
         report(.cleanupFailed(error))
         throw HostError("agent \(agent); cleanup failed")
@@ -492,7 +510,7 @@ package struct RunWorkflow {
 
   package static func describe(_ decision: RunSessionStore.CleanupDecision) -> String {
     switch decision {
-    case .leave(let message): message
+    case .leave(_, let message): message
     case .destroy(let name): "would destroy \(name)"
     }
   }

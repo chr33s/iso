@@ -201,3 +201,30 @@ private struct PushFixture {
   #expect(output.contains("Ignoring the recorded push manifest"))
   #expect(output.contains("Sending the whole snapshot"))
 }
+
+/// The guest hashes only regular, non-link files whose executable bit is
+/// the expected one: a FIFO (which would block `sha256sum`), a link to an
+/// identical copy, and a `chmod` all make the file go again, and nothing
+/// waits on the FIFO.
+@Test func onlyRegularFilesWithTheExpectedModeAreVerifiedInTheGuest() throws {
+  let fixture = try PushFixture()
+  defer { fixture.remove() }
+  _ = try fixture.push()
+  let guest = fixture.guest
+  try FileManager.default.removeItem(atPath: guest + "/src/f1.txt")
+  #expect(mkfifo(guest + "/src/f1.txt", 0o644) == 0)
+  try FileManager.default.removeItem(atPath: guest + "/src/f2.txt")
+  try writeFile(fixture.root + "/copy.txt", "content 2\n")
+  try FileManager.default.createSymbolicLink(
+    atPath: guest + "/src/f2.txt", withDestinationPath: fixture.root + "/copy.txt")
+  #expect(chmod(guest + "/tool.sh", 0o644) == 0)
+  let started = ContinuousClock.now
+  let output = try fixture.push()
+  #expect(ContinuousClock.now - started < .seconds(20))
+  // f1, f2, tool.sh and the directory are sent; 18 files are verified.
+  #expect(output.contains("Sending 4 of 22 entries; 18 files are unchanged in the guest"))
+  var info = stat()
+  #expect(lstat(guest + "/src/f1.txt", &info) == 0 && info.st_mode & S_IFMT == S_IFREG)
+  #expect(lstat(guest + "/src/f2.txt", &info) == 0 && info.st_mode & S_IFMT == S_IFREG)
+  #expect(FileManager.default.isExecutableFile(atPath: guest + "/tool.sh"))
+}

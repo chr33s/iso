@@ -443,7 +443,7 @@ package struct WorkspaceTransfer: Sendable {
       let candidates = IncrementalPush.candidates(current, previous: previous!)
       plan = IncrementalPush.plan(
         current, candidates: candidates,
-        guestHashes: guestHashes(target, guest, candidates.map(\.path)))
+        guestHashes: guestHashes(target, guest, candidates))
     }
     switch plan {
     case .full(let reason):
@@ -481,13 +481,16 @@ package struct WorkspaceTransfer: Sendable {
 
   /// The guest's SHA-256 of each name, for `IncrementalPush`. Untrusted; any
   /// failure answers nothing, which sends every name.
-  func guestHashes(_ target: SSHTarget, _ guest: GuestPath, _ names: [String]) -> [String: String] {
-    guard !names.isEmpty, let ssh = try? client.ssh(), (try? target.requireHandoff()) != nil
+  func guestHashes(
+    _ target: SSHTarget, _ guest: GuestPath, _ candidates: [PushManifest.Entry]
+  ) -> [String: String] {
+    guard !candidates.isEmpty, let ssh = try? client.ssh(), (try? target.requireHandoff()) != nil
     else { return [:] }
+    let names = candidates.map(\.path)
     var request = request(
       ssh, target.sshOptions + [target.address, IncrementalPush.guestHashCommand(guest).rendered])
-    request.input = Array(names.map { $0 + "\0" }.joined().utf8)
-    request.deadline = .after(.seconds(600))
+    request.input = IncrementalPush.guestHashInput(candidates)
+    request.deadline = .after(IncrementalPush.guestHashDeadline(candidates))
     request.outputLimit = names.count * 80 + names.reduce(0) { $0 + $1.utf8.count } + 4096
     guard let output = try? runner.capture(request) else {
       diagnostics.warn("Could not read guest file hashes; sending every file")

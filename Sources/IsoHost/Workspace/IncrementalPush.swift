@@ -132,11 +132,29 @@ package enum IncrementalPush {
     }
   }
 
-  /// `sha256sum` over the NUL-separated names on stdin, from the guest
-  /// workspace. A missing name is skipped, and so sent.
+  /// `sha256sum`, from the guest workspace, over the stdin records
+  /// (`x:NAME` or `-:NAME`, NUL-separated) that name a regular file, not a
+  /// link, whose executable bit is the one the record expects. Anything
+  /// else (a FIFO, a device or a link the guest put there, a changed mode)
+  /// is never read and so is sent again.
   package static func guestHashCommand(_ guest: GuestPath) -> RemoteCommand {
-    RemoteCommand().literal("cd ").arg(guest.rawValue)
-      .literal(" && { xargs -0 sha256sum -- 2>/dev/null || true; }")
+    RemoteCommand().literal("cd ").arg(guest.rawValue).literal(
+      #" && { xargs -0 sh -c 'for r; do f=${r#??}; case "$r" in x:*) [ -x "$f" ] || continue ;; *) [ -x "$f" ] && continue ;; esac; [ -f "$f" ] && [ ! -L "$f" ] && printf "%s\0" "$f"; done' sh | xargs -0 sha256sum --; } 2>/dev/null; true"#
+    )
+  }
+
+  /// The stdin of `guestHashCommand` for `candidates`.
+  package static func guestHashInput(_ candidates: [PushManifest.Entry]) -> [UInt8] {
+    Array(
+      candidates.map { ($0.mode & 0o111 != 0 ? "x:" : "-:") + $0.path + "\0" }.joined().utf8)
+  }
+
+  /// Long enough to hash every candidate at a slow 64 MiB/s, plus 30 s; a
+  /// guest that stalls (a sparse giant, a file swapped mid-read) costs this
+  /// much at most, then everything is sent.
+  package static func guestHashDeadline(_ candidates: [PushManifest.Entry]) -> Duration {
+    let bytes = candidates.reduce(UInt64(0)) { $0 &+ $1.size }
+    return .seconds(30 + Int64(min(bytes / (64 << 20), 3600)))
   }
 
   /// Parses `sha256sum` lines (`<64 hex>  <name>`). Only names the host

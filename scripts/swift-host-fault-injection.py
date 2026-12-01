@@ -79,6 +79,13 @@ FAULTS = [
      '    guard let previous else { return "no earlier push of this instance is recorded" }',
      '    guard let previous else { return nil }',
      "aFullSendIsNeededWithoutAMatchingRecord"),
+    # Fan-out review fixes: a running session refuses mutation, branches
+    # skip configured forwards, a stop trusts only a numeric guest pid, and
+    # push hashes only regular files.
+    ('fanout-running-refuses-mutation', 'Sources/IsoHost/Lifecycle/Fanout.swift', '    if isActive(config, id) {', '    if false {', 'aRunningSessionIsVisibleOnlyWhileItsProcessHoldsTheLock'),
+    ('fanout-branches-skip-configured-forwards', 'Sources/IsoHost/Lifecycle/LifecycleRequests.swift', '    configuredForwards ? PortForward.merge(config: configured, cli: forwardPorts) : forwardPorts', '    PortForward.merge(config: configured, cli: forwardPorts)', 'branchesBootWithoutTheConfiguredPortForwards'),
+    ('fanout-stop-numeric-pid', 'Sources/IsoHost/Guest/GuestSession.swift', 'case \\"$p\\" in \'\'|*[!0-9]*) exit 0 ;; esac; ', '', 'stoppingACapturedCommandTrustsOnlyANumericPID'),
+    ('push-hash-regular-files-only', 'Sources/IsoHost/Workspace/IncrementalPush.swift', '[ -f "$f" ] && [ ! -L "$f" ] && printf', '[ -e "$f" ] && printf', 'onlyRegularFilesWithTheExpectedModeAreVerifiedInTheGuest'),
     # iso-ci scale sets, shared-host scheduling and allocation supervisors.
     ("macos-helper-nesting", "iso-sandbox/Sources/IsoMacProtocol/HelperProtocol.swift",
      "    guard !JSONNesting.exceeds(line, limit: HelperProtocol.maxNesting) else {",
@@ -2570,9 +2577,9 @@ FAULTS = [
     ("ready-run-selected-provider", "Sources/IsoHost/Lifecycle/RunWorkflow.swift",
      "    try lifecycle.agents.requireSelectedProvider(running.instance, adapter: planned.adapter)\n", "",
      "aLaunchRequiresTheSelectedAgentsOwnProviderBroker"),
-    ("run-cleanup-forgets-credentials", "Sources/IsoHost/Lifecycle/RunWorkflow.swift",
-     "        ProxyState.forget(credentials, keychain: keychain, diagnostics: diagnostics)\n",
-     "        _ = credentials\n",
+    ("run-cleanup-forgets-credentials", "Sources/IsoHost/Lifecycle/RunSession.swift",
+     "    ProxyState.forget(\n      credentials, keychain:",
+     "    _ = credentials\n    _ = (\n      credentials, keychain:",
      "disposableCleanupForgetsTheVMsOwnProxyCredential"),
     ("input-budget-file-bytes", "Sources/IsoHost/Workspace/WorkspaceInput.swift",
      "    guard size <= limits.maxFileBytes else {", "    guard true else {",

@@ -113,17 +113,23 @@ Decisions made while implementing:
    directory, and `CreationRequest.sharedInput` makes every branch's first
    boot send those bytes instead of capturing the directory again.
 2. Admission runs before anything starts (§3.4).
-3. Each branch is created exactly as `iso run --rm` creates its instance:
-   `Instance.allocate`, a disposable marker, `startInstance` (own
-   `clonefile` disk, subnet, SSH host-key pin, proxy token and egress
-   process), then the sandbox record is marked disposable. Branches boot in
-   turn; a failure is recorded and the others continue.
+3. Each branch is created by `RunWorkflow.createDisposable`, the one
+   creation path `iso run --rm` also uses: `Instance.allocate`, a disposable
+   marker, `startInstance` (own `clonefile` disk, subnet, SSH host-key pin,
+   proxy token and egress process), then the sandbox record is marked
+   disposable. Branches get no configured `forward_ports`, which sibling VMs
+   cannot share. The workload session and invocation come from
+   `RunWorkflow.workload`, shared with `iso run`. Branches boot in turn; a
+   failure is recorded and audited, and the others continue.
 4. Agents then run concurrently (`DispatchQueue.concurrentPerform`) through
    `InteractiveSSH.runCaptured`: no PTY, stdin `/dev/null`, the same
    readiness revalidation and supervision as an attached launch, and output
    to `FanoutLog` (owner-only, `O_EXCL`, 4 MiB cap, C0 controls and DEL
-   replaced; readers neutralize again). The guest shell records its PID so
-   an interrupt can stop it.
+   replaced; readers neutralize again). The guest shell records its PID,
+   which sshd makes a process-group leader, so a command whose ssh ended
+   without an exit status (an interrupt, a lost readiness proof) is stopped
+   in the guest with its whole group. A `b<K>-done` marker tells
+   `logs --follow` the branch has finished.
 5. After the agent, the `--check` command runs the same way; then each branch
    is staged through `WorkspaceTransfer.stage`, so each instance keeps its
    single selected stage.
@@ -143,22 +149,35 @@ any     → destroyed
 
 `FanoutBranchState.next` is the one transition table; `exited`/`checked`
 may go straight to `staged` (no `--check`), review may restage, and
-`failed(stage)` may be retried. `interrupted` was added to the proposed
-reasons so a signal is not reported as an agent or boot failure.
+`failed(stage)` may be retried. `interrupted` and `apply` were added to the
+proposed reasons so a signal or a partly written apply is not reported as
+another failure, and `kept` records a branch `cleanup --keep` handed over.
 
 - **Partial failure:** a branch failing never stops the others.
 - **SIGINT, SIGTERM or SIGHUP:** agents and checks are stopped (ssh killed,
-  then the recorded guest PID); instances and stages are kept, and the
+  then the recorded guest process group); instances are kept, and the
   session id and `iso fanout cleanup` are printed. A boot a signal cut short
-  is recorded `interrupted`.
+  is recorded `interrupted`; a branch whose agent had finished stays
+  `exited` for review.
+- **Running session:** the `iso run --fanout` process holds a `flock` on
+  `<SESSION>.active` for its life. Review, apply, cleanup and
+  `iso run-cleanup` (by fan-out id, or by a branch's own run-session id)
+  refuse the session while it is held, so they never race the run's
+  record writes or destroy a running branch.
 - **`apply`:** the branch must be `staged(id)` with the exact id given; it
   calls `WorkspaceTransfer.applyStage`, the installer behind
   `iso pull --apply --stage-id`, under a per-session lock.
-  `appliedBranch` makes a second apply in the session fail.
+  `appliedBranch` is recorded before the installer writes anything and is
+  cleared only by a refusal that wrote nothing (`ReturnError`), so a second
+  branch is never applied over a partial first; a failure after writing
+  leaves the branch `failed(apply)`.
 - **`cleanup`:** discards non-applied stages and destroys each branch through
-  `RunSessionStore.reconcile`. `--keep K` removes branch K's disposable
-  marker and marks its sandbox record reusable, making it an ordinary
-  instance. The record and logs go once no branch remains.
+  `RunSessionStore.reconcile` and the shared `RunSessionStore.destroy`,
+  recording `cleanup.observed` linked by the branch's session. `--keep K`
+  removes branch K's disposable marker, marks its sandbox record reusable
+  and records it `kept`, which later cleanups skip. The record and logs go
+  once every branch is destroyed or kept. Cleanup decides on the typed
+  `RunSessionStore.LeaveReason`, never on message text.
 - **`iso run-cleanup --session <fan-out id>`:** stops leftover agents and
   reconciles each branch like a disposable run (a branch with a stage is
   kept); `--dry-run` also lists fan-out sessions.
@@ -180,7 +199,8 @@ fit 6).
 
 `iso fanout review` stages branches not yet staged whose instance is running,
 then prints per branch: state, agent and check exit codes, files added,
-modified and type-changed (stages never delete), text line counts, and
+modified and type-changed (stages never delete), text line counts (counted
+from the diff hunks, after the session lock is released), and
 whether the stage withholds execution-sensitive entries. Every one of those
 values comes from the guest: the header and a `*` on each column say so.
 Selection and apply stay human actions, guarded by the staged-pull policy.
@@ -230,7 +250,10 @@ proxy, used as a message board and as an SSRF pivot.
   `fanout-headless-prompt`; the captured launch shares the
   `workload-launch-revalidate` site with every other launch. Incremental
   push: `push-guest-hashes-asked-only`, `push-skip-needs-host-record`,
-  `push-skip-needs-guest-hash`, `push-first-is-full`.
+  `push-skip-needs-guest-hash`, `push-first-is-full`,
+  `push-hash-regular-files-only`. Review fixes:
+  `fanout-running-refuses-mutation`,
+  `fanout-branches-skip-configured-forwards`, `fanout-stop-numeric-pid`.
 
 ## 6. B3 — Incremental push (implemented after the gate)
 
@@ -270,7 +293,10 @@ candidates and are not implemented.
   is a separate file, not a `workspace.json` member as proposed: a 50k-entry
   manifest exceeds the 1 MiB control-file bound.
 - Only regular files the record says were sent with the same mode, size and
-  hash are candidates; their names go to the guest's `sha256sum` on stdin.
+  hash are candidates; their names go to the guest on stdin, which hashes
+  only those that are regular files, not links, with the expected
+  executable bit, so a FIFO cannot stall it and a guest `chmod` or link swap
+  is undone. The guest gets 30 s plus 64 MiB/s of the candidates' bytes.
   Lines count only when well formed and naming a candidate; conflicting
   answers count as none. Names `sha256sum` would escape are never
   candidates.

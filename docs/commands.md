@@ -568,7 +568,8 @@ iso run <agent> --fanout N [--image NAME | --profile LIST]
    rules as `iso push`; every branch receives exactly those bytes.
 4. Each branch `<project>-fo<SESSION>-b<K>` is a disposable instance with its
    own copy-on-write disk, subnet, SSH host-key pin, proxy capability token and
-   egress process. Branches boot in turn; one failing never stops the others.
+   egress process, and no `forward_ports` (sibling branches cannot share host
+   ports). Branches boot in turn; one failing never stops the others.
 5. The agents then run concurrently with no terminal. Their output, and the
    check's, goes to bounded host logs (4 MiB each, control characters
    replaced) under the session; `iso fanout logs` shows it.
@@ -576,7 +577,11 @@ iso run <agent> --fanout N [--image NAME | --profile LIST]
    staged through the ordinary [staged pull](workspaces.md#pulling-guest-to-host).
 
 The command prints the session id on stdout and exits 1 when no branch produced a stage. Nothing is applied. Ctrl-C or a
-closed terminal stops every agent and keeps the instances and any stages.
+closed terminal stops every agent and check, with their process groups, and
+keeps the instances; a branch whose agent had already finished stays
+`exited` and can be staged by `iso fanout review`. While the run is in
+progress, `review`, `apply`, `cleanup` and `iso run-cleanup` refuse the
+session; `status` and `logs` work.
 Each branch is an ordinary audited `run` invocation that also records its
 fan-out session and branch ([audit](audit.md)).
 
@@ -626,11 +631,11 @@ iso fanout cleanup <SESSION> [--keep K]
 | Subcommand | Description |
 |------------|-------------|
 | `list` | Sessions, newest first, with each branch's state |
-| `status` | Branch states (`pending`, `booting`, `running`, `exited(code)`, `checked(code)`, `staged(id)`, `applied(id)`, `failed(reason)`, `destroyed`); a failure keeps its reason: `admission`, `boot`, `bootstrap`, `agent`, `stage` or `interrupted`. `--json` emits `{"schema_version":1,"kind":"fanout_status","session":{...}}` |
-| `logs` | A branch's captured agent output, then its check output. `--follow` prints new lines until the branch leaves `running` |
+| `status` | Branch states (`pending`, `booting`, `running`, `exited(code)`, `checked(code)`, `staged(id)`, `applied(id)`, `failed(reason)`, `destroyed`, `kept`); a failure keeps its reason: `admission`, `boot`, `bootstrap`, `agent`, `stage`, `interrupted` or `apply` (an apply that failed after writing). `--json` emits `{"schema_version":1,"kind":"fanout_status","session":{...}}` |
+| `logs` | A branch's captured agent output, then its check output. `--follow` prints each as it grows and stops when that branch's agent and check have finished |
 | `review` | Stages every branch not yet staged whose instance is running, then prints one row per branch: state, agent and check exit codes, files added, modified and type-changed, text line counts, and whether the stage holds execution-sensitive entries. `--stat` adds each branch's change list; `--branch K` adds that branch's full text diffs |
-| `apply` | Applies branch K's stage through the same installer as `iso pull --apply --stage-id`: the same workspace policy, approval prompt and `--approve-sensitive` rules. The stage id must be the one review showed. A session applies one branch; a second apply is refused |
-| `cleanup` | Discards unapplied stages and destroys every branch instance through its run session's identity checks. `--keep K` keeps branch K as an ordinary named instance for manual follow-up. The session record and logs are removed once no branch remains |
+| `apply` | Applies branch K's stage through the same installer as `iso pull --apply --stage-id`: the same workspace policy, approval prompt and `--approve-sensitive` rules. The stage id must be the one review showed. A session applies one branch: the branch is recorded before anything is written, so after an apply that failed partway no other branch can be applied (a refusal that wrote nothing, such as a missing `--approve-sensitive`, can be retried) |
+| `cleanup` | Discards unapplied stages and destroys every branch instance through its run session's identity checks. `--keep K` keeps branch K as an ordinary named instance for manual follow-up; later cleanups leave it alone. The session record and logs are removed once every branch is destroyed or kept |
 
 ### `agent list`
 

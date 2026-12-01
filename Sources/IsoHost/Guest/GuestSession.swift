@@ -574,12 +574,19 @@ package enum InteractiveSSH {
     }
   }
 
-  /// Ends a `runCaptured` command by the process id its shell recorded.
-  /// Best effort: the guest is untrusted and may already have exited.
+  /// Ends a `runCaptured` command and everything it started: sshd runs the
+  /// command's shell as a session leader, so the recorded process id is
+  /// also its process group. Best effort: the guest is untrusted and may
+  /// already have exited.
   package static func stopCaptured(_ client: SSHClient, _ target: SSHTarget, pidFile: String) {
+    _ = client.capture(target, stopCapturedCommand(pidFile: pidFile))
+  }
+
+  static func stopCapturedCommand(pidFile: String) -> String {
     let quoted = shellEscape(pidFile)
-    _ = client.capture(
-      target, "test -s \(quoted) && kill -TERM \"$(cat \(quoted))\" 2>/dev/null; true")
+    return
+      "p=$(cat \(quoted) 2>/dev/null); case \"$p\" in ''|*[!0-9]*) exit 0 ;; esac; "
+      + "kill -TERM -- \"-$p\" 2>/dev/null || kill -TERM \"$p\" 2>/dev/null; rm -f \(quoted); true"
   }
 
   /// Like `run`, but returns the ssh status and can skip the PTY. Used by

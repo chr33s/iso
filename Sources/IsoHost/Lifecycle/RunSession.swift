@@ -167,8 +167,50 @@ package enum RunSessionStore {
   }
 
   package enum CleanupDecision: Equatable {
-    case leave(String)
+    case leave(LeaveReason, String)
     case destroy(InstanceName)
+  }
+
+  /// Why a disposable instance was not destroyed. Callers decide on this,
+  /// never on the message text.
+  package enum LeaveReason: Sendable, Equatable {
+    case active
+    case noInstance
+    case noMarker
+    case markerMismatch
+    case foreignSandbox
+    case sandboxMismatch
+    case noSandboxRecord
+    case pendingStage
+    case dryRun
+  }
+
+  /// Destroys an instance `reconcile` cleared: stops its proxies, deletes the
+  /// VM and the Keychain items its own `iso proxy setup --vm` created, and
+  /// records the session completed. A failed destroy is recorded
+  /// `cleanup_pending` and rethrown.
+  package static func destroy(
+    _ name: InstanceName, record: inout RunSessionRecord, lifecycle: ProjectLifecycle,
+    keychain: Keychain? = nil
+  ) throws {
+    let context = lifecycle.context
+    let instance = try InstanceStore.resolve(context.config, name: name)
+    let credentials = ProxyState.ownedKeychainItems(instance)
+    lifecycle.agents.proxies.stopAll(instance)
+    do {
+      try context.backend.destroyInstance(instance)
+    } catch {
+      record.state = .cleanupPending
+      record.cleanupOutcome = "destroy failed"
+      try? save(record, config: context.config)
+      throw error
+    }
+    ProxyState.forget(
+      credentials, keychain: keychain ?? Keychain(environment: context.environment.variables),
+      diagnostics: context.diagnostics)
+    record.state = .completed
+    record.cleanupOutcome = "destroyed"
+    try save(record, config: context.config)
   }
 
   /// Decide whether a disposable instance may be destroyed. Does not delete.
@@ -181,7 +223,7 @@ package enum RunSessionStore {
       throw HostError("run session \(session.sessionID) is not owned by this installation")
     }
     guard session.state != .running && session.state != .creating && session.state != .ready else {
-      return .leave("session \(session.sessionID) is still active; not deleted")
+      return .leave(.active, "session \(session.sessionID) is still active; not deleted")
     }
     let instance = try? Instance.load(
       directory: config.instancesDirectory.appending(session.intendedName.rawValue).path)
@@ -192,10 +234,10 @@ package enum RunSessionStore {
         done.cleanupOutcome = "no instance"
         try save(done, config: config)
       }
-      return .leave("no instance named \(session.intendedName); nothing to delete")
+      return .leave(.noInstance, "no instance named \(session.intendedName); nothing to delete")
     }
     guard let bytes = try StateStore.readControlFile(DisposableMarker.path(instance)) else {
-      return .leave("instance '\(instance.name)' has no disposable marker; not deleted")
+      return .leave(.noMarker, "instance '\(instance.name)' has no disposable marker; not deleted")
     }
     let marker = try StateStore.decode(
       DisposableMarker.self, bytes, path: DisposableMarker.path(instance))
@@ -204,27 +246,33 @@ package enum RunSessionStore {
       marker.lifecycle == .disposable
     else {
       return .leave(
+        .markerMismatch,
         "instance '\(instance.name)' marker does not match session \(session.sessionID); not deleted"
       )
     }
     if let sidecar = try MachineSidecar.loadIfPresent(instance) {
       guard sidecar.ownerID == owner.id else {
         return .leave(
+          .foreignSandbox,
           "instance '\(instance.name)' sandbox is not owned by this installation; not deleted")
       }
       if let recorded = session.sandboxID, recorded != sidecar.machineID.rawValue {
         return .leave(
+          .sandboxMismatch,
           "instance '\(instance.name)' sandbox id does not match the session; not deleted")
       }
     } else if session.sandboxID != nil {
       return .leave(
+        .noSandboxRecord,
         "instance '\(instance.name)' has no sandbox record to match the session; not deleted")
     }
     if StageLocation(instance).exists {
-      return .leave("instance '\(instance.name)' has a pending staged pull; retained")
+      return .leave(
+        .pendingStage, "instance '\(instance.name)' has a pending staged pull; retained")
     }
     if dryRun {
-      return .leave("would destroy instance '\(instance.name)' for session \(session.sessionID)")
+      return .leave(
+        .dryRun, "would destroy instance '\(instance.name)' for session \(session.sessionID)")
     }
     return .destroy(instance.name)
   }

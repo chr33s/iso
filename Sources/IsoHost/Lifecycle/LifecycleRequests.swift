@@ -11,6 +11,14 @@ package struct BootOptions {
   package var persistedGuestEnvironment: [EnvVarName: EnvValue]
   /// Generic no-auth runs still require the configured provider proxy.
   package var skipAgentBootstrap: Bool
+  /// False for fan-out branches: N sibling VMs cannot all bind the
+  /// configuration's `forward_ports` host ports.
+  package var configuredForwards = true
+
+  /// The forwards a first boot requests.
+  package func forwards(configured: [PortForward]) -> [PortForward] {
+    configuredForwards ? PortForward.merge(config: configured, cli: forwardPorts) : forwardPorts
+  }
   /// Grant scopes given by this command (POL-01). Nil: every entry and forward of a
   /// first start. A reprovision passes only what the config grants, so saved entries
   /// keep their provenance and a revoked one is not re-granted.

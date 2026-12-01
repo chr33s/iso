@@ -177,8 +177,10 @@ extension RunCommand {
   func previewFanout(_ flow: FanoutWorkflow, context: CommandContext) throws {
     let (planned, admission) = try flow.preflight()
     let directory = try flow.run.projectDirectory()
-    let project = Instance.sanitizedBasename((directory as NSString).lastPathComponent)
-    let instances = (1...flow.count).map { "\(project)-fo<session>-b\($0)" }
+    let project = (directory as NSString).lastPathComponent
+    let instances = try (1...flow.count).map {
+      FanoutStore.plannedName(project: project, branch: try FanoutBranchIndex($0))
+    }
     if json {
       try context.output.writeJSON(
         FanoutPreview(
@@ -296,6 +298,11 @@ struct RunCleanup: ParsableCommand {
       guard var record = try RunSessionStore.load(context.config, id) else {
         throw HostError("No run session \(id)")
       }
+      if let owner = try FanoutStore.activeSession(context.config, owning: id) {
+        throw HostError(
+          "run session \(id) is a branch of fan-out session \(owner), which is still running; not deleted"
+        )
+      }
       if record.state == .running || record.state == .creating || record.state == .ready {
         record.state = .cleanupPending
       }
@@ -303,11 +310,11 @@ struct RunCleanup: ParsableCommand {
       // Linked to the original run through its recorded session id.
       let audit = AuditStore(config: context.config)
       switch decision {
-      case .leave(let message):
+      case .leave(let reason, let message):
         context.output.error(message)
         if !dryRun && record.state == .cleanupPending {
           record.cleanupOutcome = message
-          if message.contains("pending staged pull") { record.state = .retained }
+          if reason == .pendingStage { record.state = .retained }
           try RunSessionStore.save(record, config: context.config)
           audit.recordOrWarn(
             .cleanupReconciled(.init(sessionID: record.sessionID, outcome: .deferred)),
@@ -315,19 +322,15 @@ struct RunCleanup: ParsableCommand {
         }
       case .destroy(let name):
         guard !dryRun else { return }
-        let instance = try InstanceStore.resolve(context.config, name: name)
-        context.agents.proxies.stopAll(instance)
         do {
-          try context.backend.destroyInstance(instance)
+          try RunSessionStore.destroy(
+            name, record: &record, lifecycle: ProjectLifecycle(context, noGitHub: true))
         } catch {
           audit.recordOrWarn(
             .cleanupReconciled(.init(sessionID: record.sessionID, outcome: .destroyFailed)),
             diagnostics: context.diagnostics)
           throw error
         }
-        record.state = .completed
-        record.cleanupOutcome = "destroyed"
-        try RunSessionStore.save(record, config: context.config)
         audit.recordOrWarn(
           .cleanupReconciled(.init(sessionID: record.sessionID, outcome: .destroyed)),
           diagnostics: context.diagnostics)

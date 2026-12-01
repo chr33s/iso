@@ -126,27 +126,61 @@ struct FanoutLogs: ParsableCommand {
       }
       let shutdown = Shutdown.install()
       defer { shutdown.restore() }
-      var printed = 0
+      var follower = LogFollower(agent: agent, check: check)
       while !Shutdown.isRequested {
-        let lines = FanoutLog.tail(agent, lines: .max)
-        // The last line may still be growing; print it once it is complete.
-        let complete = lines.isEmpty ? 0 : lines.count - 1
-        if complete > printed {
-          lines[printed..<complete].forEach(context.output.out)
-          printed = complete
-        }
-        let state = try FanoutStore.require(context.config, session).branch(branch).state
-        switch state {
-        case .pending, .booting, .running: break
-        default:
-          if lines.count > printed, let last = lines.last, !last.isEmpty {
-            context.output.out(last)
-          }
-          return
-        }
+        // This branch is done once its marker exists, or the session left
+        // it in a state where nothing more is written.
+        let done =
+          FileManager.default.fileExists(
+            atPath: FanoutStore.donePath(context.config, session, branch))
+          || {
+            switch (try? FanoutStore.require(context.config, session).branch(branch))?.state {
+            case .pending?, .booting?, .running?: false
+            default: true
+            }
+          }()
+        follower.poll(final: done).forEach(context.output.out)
+        if done { return }
         usleep(500_000)
       }
     }
+  }
+}
+
+/// Prints the agent log as it grows, then the check log; a line is printed
+/// once complete, or at the end.
+struct LogFollower {
+  let agent: String
+  let check: String
+  var printedAgent = 0
+  var printedCheck = 0
+  var checkStarted = false
+
+  mutating func poll(final: Bool) -> [String] {
+    var out: [String] = []
+    let checkExists = FileManager.default.fileExists(atPath: check)
+    // The check starts only after the agent ends: its log is complete then.
+    out += take(agent, &printedAgent, complete: final || checkExists)
+    if checkExists {
+      if !checkStarted {
+        out.append("--- check ---")
+        checkStarted = true
+      }
+      out += take(check, &printedCheck, complete: final)
+    }
+    return out
+  }
+
+  func take(_ path: String, _ printed: inout Int, complete: Bool) -> [String] {
+    var lines = FanoutLog.tail(path, lines: .max)
+    // A trailing newline leaves an empty last element: every line before it
+    // is complete. Otherwise the last line may still be growing.
+    let endsWithNewline = lines.last == ""
+    if endsWithNewline { lines.removeLast() }
+    let ready = complete || endsWithNewline ? lines.count : max(0, lines.count - 1)
+    guard ready > printed else { return [] }
+    defer { printed = ready }
+    return Array(lines[printed..<ready])
   }
 }
 

@@ -2021,10 +2021,15 @@ if want fanout; then
         sleep 0.5
     done
     sleep 3
+    isession="$(grep -oE 'Fan-out session [0-9a-f]{12}' "$WORK/fanout-int.err" | head -1 | cut -d' ' -f3)"
+    check "fanout: cleanup refuses a session that is still running" \
+        refuses fiso fanout cleanup "$isession"
+    check "fanout: run-cleanup refuses a session that is still running" \
+        refuses fiso run-cleanup --session "$isession"
+    check "fanout: the refusals left the running branches alone" test "$(sandboxes)" = "$((before + 2))"
     kill -INT "$fpid"
     rc=0; wait "$fpid" || rc=$?
     check "fanout: SIGINT ends the run with a failure status" test "$rc" != 0
-    isession="$(grep -oE 'Fan-out session [0-9a-f]{12}' "$WORK/fanout-int.err" | head -1 | cut -d' ' -f3)"
     check "fanout: the interrupted session is named" test -n "$isession"
     check "fanout: interrupted branches keep their reason" \
         test "$(fiso fanout status "$isession" --json 2>/dev/null | jq -r '[.session.branches[].state.reason] | unique | join(",")')" = interrupted

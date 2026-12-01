@@ -71,7 +71,7 @@ Current surfaces, audited against the rule:
 | VM leases (`~/.iso/run/leases`) | Written by iso-sandbox owner processes; no guest reaches them. | Host-authored (b) |
 | Port forwards | Per-instance host listeners; collisions are refused before boot. | Per-instance (a) |
 | Workspace and mounts | Each instance receives its own one-time copy; there is no live share. | Per-instance (a) |
-| Fan-out branches (`iso run --fanout`) | Each branch is a separate instance with its own disk, subnet, host-key pin, proxy token and egress process; they share only the one host-authored input snapshot, sent as a copy. | Per-instance (a) |
+| Fan-out branches (`iso run --fanout`) | Each branch is a separate instance with its own disk, subnet, host-key pin, proxy token and egress process, and no configured port forwards; they share only the one host-authored input snapshot, sent as a copy. | Per-instance (a) |
 | Provider APIs, package registries | Not controlled by iso. | Accepted residual risk |
 
 ## Trust zones
@@ -132,6 +132,8 @@ cannot forge a row with a line break or pad the real ones off the screen.
   captured output and stage contents are guest-authored. Output goes to
   owner-only, size-capped logs with controls replaced; review labels every
   value as guest-reported, and iso never selects or applies a branch itself.
+  The recorded guest process id used to stop a branch is acted on in the
+  guest only, and only when it is numeric.
 - **Guest filesystem content pulled to the host.** Every return
   (`Workspace.swift`, `WorkspaceStage*.swift`, `WorkspaceReturn.swift`)
   brings guest-authored file contents, filenames and symlinks toward the host:

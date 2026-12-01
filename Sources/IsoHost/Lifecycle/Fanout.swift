@@ -13,11 +13,15 @@ package enum FanoutFailure: String, Sendable, Equatable, Codable, CaseIterable {
   case stage
   /// SIGINT or terminal loss stopped the agent; the instance is retained.
   case interrupted
+  /// An apply wrote part of the stage, then failed; the session's one
+  /// apply is spent.
+  case apply
 }
 
 /// One branch's lifecycle (docs/workspaces.md#fan-out-runs):
 ///
 ///     pending → booting → running → exited(code) → checked(code) → staged(id) → applied(id)
+///     any (but destroyed) → kept: `cleanup --keep K` made it an ordinary instance
 ///             ↘ failed(reason)
 ///     any     → destroyed
 ///
@@ -32,6 +36,7 @@ package enum FanoutBranchState: Sendable, Equatable {
   case applied(String)
   case failed(FanoutFailure)
   case destroyed
+  case kept
 
   package var name: String {
     switch self {
@@ -44,6 +49,7 @@ package enum FanoutBranchState: Sendable, Equatable {
     case .applied: "applied"
     case .failed: "failed"
     case .destroyed: "destroyed"
+    case .kept: "kept"
     }
   }
 
@@ -70,8 +76,9 @@ package enum FanoutBranchState: Sendable, Equatable {
   /// stale record, never guest input.
   package func next(_ event: FanoutEvent) throws(FanoutTransitionError) -> FanoutBranchState {
     switch (self, event) {
+    case (.kept, _), (.destroyed, _): break
     case (_, .destroy): return .destroyed
-    case (.destroyed, _): break
+    case (_, .keep): return .kept
     case (.pending, .boot): return .booting
     case (.booting, .start): return .running
     case (.running, .agentExited(let code)): return .exited(code)
@@ -98,6 +105,7 @@ package enum FanoutEvent: Sendable, Equatable {
   case applied(String)
   case fail(FanoutFailure)
   case destroy
+  case keep
 }
 
 package struct FanoutTransitionError: Error, Equatable, CustomStringConvertible {
@@ -125,6 +133,7 @@ extension FanoutBranchState: Codable {
     case "applied": self = .applied(try Self.stage(values))
     case "failed": self = .failed(try values.decode(FanoutFailure.self, forKey: .reason))
     case "destroyed": self = .destroyed
+    case "kept": self = .kept
     default:
       throw DecodingError.dataCorruptedError(
         forKey: .state, in: values, debugDescription: "unknown branch state")
@@ -195,7 +204,9 @@ package struct FanoutSessionRecord: Sendable, Equatable, Codable {
   /// The guest command `--check` runs after each agent, as an argv.
   package let check: [String]?
   package var branches: [FanoutBranch]
-  /// Set once a branch is applied; a second apply is refused.
+  /// Set before a branch's apply writes anything, and kept unless the apply
+  /// was refused before writing: a second branch is never applied over a
+  /// first, even a partial one.
   package var appliedBranch: FanoutBranchIndex?
 
   enum CodingKeys: String, CodingKey {
@@ -228,7 +239,7 @@ package struct FanoutSessionRecord: Sendable, Equatable, Codable {
     if let applied = appliedBranch {
       throw HostError(
         applied == index
-          ? "branch \(index) of fan-out session \(sessionID) is already applied"
+          ? "branch \(index) of fan-out session \(sessionID) was already applied, or its apply failed partway; review the workspace"
           : "fan-out session \(sessionID) already applied branch \(applied); a session applies one branch"
       )
     }
@@ -263,10 +274,79 @@ package enum FanoutStore {
   package static func instanceName(
     project: String, session: FanoutSessionID, branch: FanoutBranchIndex
   ) throws -> InstanceName {
-    let suffix = "-fo\(session.rawValue)-b\(branch.value)"
-    let base = Instance.sanitizedBasename(project)
-    let room = InstanceName.maxLength - suffix.utf8.count
-    return try InstanceName(String(base.prefix(room)) + suffix)
+    try InstanceName(
+      projectPart(project, branch: branch) + "-fo\(session.rawValue)-b\(branch.value)")
+  }
+
+  /// The name `instanceName` will give, before a session id exists.
+  package static func plannedName(project: String, branch: FanoutBranchIndex) -> String {
+    projectPart(project, branch: branch) + "-fo<session>-b\(branch.value)"
+  }
+
+  static func projectPart(_ project: String, branch: FanoutBranchIndex) -> String {
+    let suffix = 3 + FanoutSessionID.length + 2 + String(branch.value).utf8.count
+    return String(Instance.sanitizedBasename(project).prefix(InstanceName.maxLength - suffix))
+  }
+
+  /// Held (`flock`) by the `iso run --fanout` process for its whole run;
+  /// released by the kernel when it exits, however it exits.
+  static func activePath(_ config: IsoConfig, _ id: FanoutSessionID) -> String {
+    directory(config) + "/\(id.rawValue).active"
+  }
+
+  /// Takes the running-session lock. The descriptor must stay open while
+  /// the session runs.
+  package static func holdActive(_ config: IsoConfig, _ id: FanoutSessionID) throws -> Int32 {
+    try StateStore.ensurePrivateDirectory(directory(config))
+    let path = activePath(config, id)
+    let fd = open(path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
+    guard fd >= 0 else { throw HostError.posix("Failed to create", path) }
+    guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+      close(fd)
+      throw HostError("fan-out session \(id) is already running")
+    }
+    return fd
+  }
+
+  /// Whether a live `iso run --fanout` process still holds the session.
+  package static func isActive(_ config: IsoConfig, _ id: FanoutSessionID) -> Bool {
+    let fd = open(activePath(config, id), O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+    guard fd >= 0 else { return false }
+    defer { close(fd) }
+    if flock(fd, LOCK_SH | LOCK_NB) == 0 {
+      _ = flock(fd, LOCK_UN)
+      return false
+    }
+    return errno == EWOULDBLOCK
+  }
+
+  /// Refuses an operation that would race the running session.
+  package static func requireIdle(_ config: IsoConfig, _ id: FanoutSessionID) throws {
+    if isActive(config, id) {
+      throw HostError(
+        "fan-out session \(id) is still running; wait for it, or stop it with Ctrl-C, first")
+    }
+  }
+
+  /// The running fan-out session that owns `runSession` as a branch, if any.
+  package static func activeSession(_ config: IsoConfig, owning runSession: RunSessionID) throws
+    -> FanoutSessionID?
+  {
+    try list(config).first { record in
+      record.branches.contains { $0.runSession == runSession } && isActive(config, record.sessionID)
+    }?.sessionID
+  }
+
+  /// Serializes review, apply, cleanup and reconcile of one session.
+  static func lockPath(_ config: IsoConfig, _ id: FanoutSessionID) -> String {
+    directory(config) + "/\(id.rawValue).lock"
+  }
+
+  /// Written when a branch's agent and check have both finished.
+  package static func donePath(
+    _ config: IsoConfig, _ id: FanoutSessionID, _ branch: FanoutBranchIndex
+  ) -> String {
+    sessionDirectory(config, id) + "/b\(branch.value)-done"
   }
 
   package static func save(_ record: FanoutSessionRecord, config: IsoConfig) throws {
@@ -319,6 +399,8 @@ package enum FanoutStore {
   package static func remove(_ config: IsoConfig, _ id: FanoutSessionID) throws {
     try StageLocation.removeTree(sessionDirectory(config, id))
     try StateStore.removeIfPresent(path(config, id))
+    try StateStore.removeIfPresent(activePath(config, id))
+    try StateStore.removeIfPresent(lockPath(config, id))
   }
 }
 

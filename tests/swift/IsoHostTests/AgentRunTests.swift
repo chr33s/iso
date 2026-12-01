@@ -424,7 +424,7 @@ func egressLeaseRejectsMalformedSessionDeadlines(deadlineJSON: String) throws {
   var finished = session
   finished.state = .cleanupPending
   let decision = try RunSessionStore.reconcile(config, session: finished, dryRun: true)
-  guard case .leave(let message) = decision else {
+  guard case .leave(.dryRun, let message) = decision else {
     Issue.record("expected a dry-run leave, got \(decision)")
     return
   }

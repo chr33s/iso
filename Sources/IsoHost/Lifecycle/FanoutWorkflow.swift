@@ -1,3 +1,4 @@
+import Darwin
 import Dispatch
 import Foundation
 import IsoConfiguration
@@ -85,76 +86,36 @@ package struct FanoutWorkflow {
 
     let owner = try Owner.loadOrInit(config)
     let sessionID = try FanoutStore.newID()
-    let sessionDirectory = FanoutStore.sessionDirectory(config, sessionID)
-    try StateStore.ensurePrivateDirectory(sessionDirectory)
-    // Step 1: one immutable input for every branch, captured once.
-    let input = try SharedWorkspaceInput.capture(
-      root: directory, input: config.workspaceInput, stateDirectory: sessionDirectory)
+    // Held until this process exits: review, apply and cleanup refuse a
+    // session that is still running.
+    let active = try FanoutStore.holdActive(config, sessionID)
+    defer { close(active) }
+    let (record, input) = try begin(
+      sessionID, owner: owner, planned: planned, directory: directory)
     defer { input.remove() }
-    diagnostics.log(.info, "Captured workspace input \(input.id) (\(input.selected) entries)")
-
-    var branches: [FanoutBranch] = []
-    for value in 1...count {
-      let index = try FanoutBranchIndex(value)
-      let name = try FanoutStore.instanceName(
-        project: (directory as NSString).lastPathComponent, session: sessionID, branch: index)
-      let runSession = try RunSessionStore.create(
-        config, name: name, workspace: directory, owner: owner)
-      branches.append(
-        FanoutBranch(
-          index: index, instance: name, runSession: runSession.sessionID, state: .pending))
-    }
-    var record = FanoutSessionRecord(
-      schemaVersion: FanoutSessionRecord.schemaVersion, backend: StateSchema.backend,
-      sessionID: sessionID, ownerID: owner.id, createdAt: Self.timestamp(), workspace: directory,
-      agent: planned.definition.id.rawValue, image: planned.environment.image.rawValue,
-      check: check, branches: branches, appliedBranch: nil)
-    try FanoutStore.save(record, config: config)
-    report(.started(record))
+    var session = record
+    report(.started(session))
 
     var launches: [Launch] = []
-    for branch in record.branches {
+    for branch in session.branches {
       // Partial failure never stops the other branches.
       guard !Shutdown.isRequested else {
-        try transition(&record, branch.index, .fail(.interrupted), report: report)
+        try transition(&session, branch.index, .fail(.interrupted), report: report)
         continue
       }
       let audit = beginAudit(sessionID, branch.index)
-      do {
-        if let launch = try boot(
-          branch, planned: planned, directory: directory, input: input, audit: audit,
-          record: &record, report: report)
-        {
-          launches.append(launch)
-        } else {
-          audit?.preparationFailed(.start)
-        }
-      } catch {
-        audit?.preparationFailed(.start)
-        try? fail(&record, branch.index, Self.bootFailure, error, report: report)
+      if let launch = try boot(
+        branch, planned: planned, directory: directory, input: input, audit: audit,
+        record: &session, report: report)
+      {
+        launches.append(launch)
       }
     }
 
     if !launches.isEmpty && !Shutdown.isRequested {
       report(.launched(launches.count))
-      let outcomes = runAgents(launches, session: sessionID)
-      for outcome in outcomes {
-        try record.update(outcome.index) { branch in
-          branch.agentExit = outcome.agent.map(Self.code)
-          branch.checkExit = outcome.check.map(Self.code)
-          branch.detail = outcome.error
-        }
-        if outcome.interrupted {
-          try transition(&record, outcome.index, .fail(.interrupted), report: report)
-        } else if let agent = outcome.agent {
-          try transition(&record, outcome.index, .agentExited(Self.code(agent)), report: report)
-          if let check = outcome.check {
-            try transition(&record, outcome.index, .checked(Self.code(check)), report: report)
-          }
-        } else {
-          try transition(&record, outcome.index, .fail(.agent), report: report)
-        }
-        try markRunSession(record.branch(outcome.index), agent: outcome.agentText)
+      for outcome in runAgents(launches, session: sessionID) {
+        try recordOutcome(outcome, in: &session, report: report)
       }
     }
 
@@ -162,29 +123,74 @@ package struct FanoutWorkflow {
       for launch in launches {
         InteractiveSSH.stopCaptured(context.ssh, launch.running.target, pidFile: Self.agentPIDFile)
         InteractiveSSH.stopCaptured(context.ssh, launch.running.target, pidFile: Self.checkPIDFile)
-        if case .running = try record.branch(launch.index).state {
-          try transition(&record, launch.index, .fail(.interrupted), report: report)
+        if case .running = try session.branch(launch.index).state {
+          try transition(&session, launch.index, .fail(.interrupted), report: report)
         }
       }
-      report(.interrupted(record))
+      report(.interrupted(session))
       throw HostError(
-        "Interrupted: agents stopped; branch instances and stages were kept. Clean up with `iso fanout cleanup \(sessionID)`."
+        "Interrupted: agents stopped; branch instances were kept. Review finished branches with `iso fanout review \(sessionID)`, or remove them with `iso fanout cleanup \(sessionID)`."
       )
     }
 
     for launch in launches {
-      switch try record.branch(launch.index).state {
+      switch try session.branch(launch.index).state {
       case .exited, .checked:
         stage(
-          &record, launch.index, instance: launch.running.instance,
+          &session, launch.index, instance: launch.running.instance,
           target: launch.running.target, report: report)
       default: break
       }
-      report(.finished(try record.branch(launch.index)))
+      report(.finished(try session.branch(launch.index)))
     }
-    try FanoutStore.save(record, config: config)
-    report(.completed(record))
-    return record
+    try FanoutStore.save(session, config: config)
+    report(.completed(session))
+    return session
+  }
+
+  /// Captures the input, creates each branch's run session and saves the
+  /// first record. A failure removes everything it created, so nothing is
+  /// left without a record that names it.
+  func begin(
+    _ sessionID: FanoutSessionID, owner: Owner, planned: AgentLaunchPlan, directory: String
+  ) throws -> (FanoutSessionRecord, SharedWorkspaceInput) {
+    let sessionDirectory = FanoutStore.sessionDirectory(config, sessionID)
+    var runSessions: [RunSessionID] = []
+    var input: SharedWorkspaceInput?
+    do {
+      try StateStore.ensurePrivateDirectory(sessionDirectory)
+      // One immutable input for every branch, captured once.
+      let captured = try SharedWorkspaceInput.capture(
+        root: directory, input: config.workspaceInput, stateDirectory: sessionDirectory)
+      input = captured
+      diagnostics.log(
+        .info, "Captured workspace input \(captured.id) (\(captured.selected) entries)")
+      var branches: [FanoutBranch] = []
+      for value in 1...count {
+        let index = try FanoutBranchIndex(value)
+        let name = try FanoutStore.instanceName(
+          project: (directory as NSString).lastPathComponent, session: sessionID, branch: index)
+        let runSession = try RunSessionStore.create(
+          config, name: name, workspace: directory, owner: owner)
+        runSessions.append(runSession.sessionID)
+        branches.append(
+          FanoutBranch(
+            index: index, instance: name, runSession: runSession.sessionID, state: .pending))
+      }
+      let record = FanoutSessionRecord(
+        schemaVersion: FanoutSessionRecord.schemaVersion, backend: StateSchema.backend,
+        sessionID: sessionID, ownerID: owner.id, createdAt: Self.timestamp(),
+        workspace: directory, agent: planned.definition.id.rawValue,
+        image: planned.environment.image.rawValue, check: check, branches: branches,
+        appliedBranch: nil)
+      try FanoutStore.save(record, config: config)
+      return (record, captured)
+    } catch {
+      input?.remove()
+      for id in runSessions { try? StateStore.removeIfPresent(RunSessionStore.path(config, id)) }
+      try? FanoutStore.remove(config, sessionID)
+      throw error
+    }
   }
 
   // MARK: Boot
@@ -197,89 +203,37 @@ package struct FanoutWorkflow {
     let audit: AuditInvocation?
   }
 
-  /// Boots one branch exactly as `iso run --rm` boots its instance, with the
-  /// shared input; returns nil when the branch failed (recorded, not thrown).
+  /// Boots one branch through `iso run --rm`'s creation path, with the
+  /// shared input and no configured port forwards (sibling branches cannot
+  /// all bind them). Returns nil when the branch failed (recorded, audited,
+  /// not thrown).
   func boot(
     _ branch: FanoutBranch, planned: AgentLaunchPlan, directory: String,
     input: SharedWorkspaceInput, audit: AuditInvocation?, record: inout FanoutSessionRecord,
     report: (Event) -> Void
   ) throws -> Launch? {
     try transition(&record, branch.index, .boot, report: report)
-    guard var session = try RunSessionStore.load(config, branch.runSession) else {
-      throw HostError("run session \(branch.runSession) of branch \(branch.index) is missing")
-    }
+    var session: RunSessionRecord
     let allocated: Instance
     do {
-      allocated = try Instance.allocate(
-        config, name: branch.instance, image: planned.environment.image, workspacePath: directory)
-      try RunSessionStore.writeMarker(allocated, session)
-      session.state = .creating
-      try RunSessionStore.save(session, config: config)
-    } catch {
-      try fail(&record, branch.index, Self.bootFailure, error, report: report)
-      return nil
-    }
-    var options = CreationRequest(boot: try run.bootOptions())
-    options.boot.skipAgentBootstrap = planned.adapter.id == .none
-    options.workspaceDirectory = directory
-    options.sharedInput = input
-    do {
-      try lifecycle.agents.requireSelectedProvider(allocated, adapter: planned.adapter)
-      try lifecycle.startInstance(allocated, options)
-      guard let sidecar = try MachineSidecar.loadIfPresent(allocated) else {
-        throw HostError("branch instance '\(allocated.name)' has no sandbox record")
+      guard let created = try RunSessionStore.load(config, branch.runSession) else {
+        throw HostError("run session \(branch.runSession) of branch \(branch.index) is missing")
       }
-      try sidecar.markingDisposable().save(allocated)
-      session.sandboxID = sidecar.machineID.rawValue
-      session.state = .ready
-      try RunSessionStore.save(session, config: config)
+      (allocated, session) = try run.createDisposable(
+        created, planned: planned, directory: directory, sharedInput: input,
+        configuredForwards: false, audit: audit)
     } catch {
-      lifecycle.agents.proxies.stopAll(allocated)
-      session.state = .cleanupPending
-      do {
-        try lifecycle.backend.destroyInstance(allocated)
-        session.cleanupOutcome = "start failed"
-        session.state = .completed
-      } catch let cleanup {
-        diagnostics.warn(
-          "Could not destroy branch instance '\(allocated.name)' after its start failed: \(cleanup); run `iso run-cleanup --session \(session.sessionID)`"
-        )
-        session.cleanupOutcome = "destroy failed"
-      }
-      try? RunSessionStore.save(session, config: config)
+      audit?.preparationFailed(.start)
       try fail(&record, branch.index, Self.bootFailure, error, report: report)
       return nil
     }
     report(.booted(try record.branch(branch.index)))
-    // Bootstrap of the workload session: the same checks `iso run` makes.
     do {
       guard let running = try context.backend.asRunning(allocated) else {
         throw HostError("branch instance '\(allocated.name)' is not running after start")
       }
-      try lifecycle.agents.requireSelectedProvider(allocated, adapter: planned.adapter)
-      var ssh = try lifecycle.agents.workloadSession(for: running, backend: context.backend)
-      var defaults: [String] = []
-      for item in planned.defaults where !ssh.env.contains(item.name.rawValue) {
-        ssh.env.set(item.name.rawValue, Secret(item.value))
-        defaults.append(item.name.rawValue)
-      }
-      if let audit {
-        audit.exclude(variables: defaults)
-        audit.environment(
-          lifecycle.agents.auditEnvironment(
-            running, action: .created,
-            agent: AuditFacts.Agent(
-              definitionID: planned.definition.id.rawValue,
-              source: planned.source == .builtin ? .builtin : .installed,
-              definitionHash: planned.definitionHash, adapterID: planned.adapter.id.rawValue,
-              adapterContractVersion: planned.adapter.contractVersion),
-            session: branch.runSession))
-      }
-      let codexAccount =
-        config.codexAuth == .chatgpt && planned.adapter.id.rawValue == AgentAdapterID.codex.rawValue
-      let invocation = try AgentDispatch.invocation(
-        plan: planned, passthrough: run.forwarded, guestUser: running.sidecar.guestUser,
-        codexAccount: codexAccount, stdinIsTerminal: false, stdoutIsTerminal: false,
+      let (ssh, invocation) = try run.workload(
+        planned, running: running, action: .created, session: branch.runSession, audit: audit,
         headless: true)
       try transition(&record, branch.index, .start, report: report)
       session.state = .running
@@ -287,6 +241,7 @@ package struct FanoutWorkflow {
       return Launch(
         index: branch.index, running: running, session: ssh, invocation: invocation, audit: audit)
     } catch {
+      audit?.preparationFailed(.connect)
       session.state = .retained
       session.cleanupOutcome = "bootstrap failed"
       try? RunSessionStore.save(session, config: config)
@@ -301,57 +256,93 @@ package struct FanoutWorkflow {
     let index: FanoutBranchIndex
     var agent: ProcessRunner.Termination?
     var check: ProcessRunner.Termination?
+    /// A signal stopped the agent or the check.
     var interrupted = false
     var error: String?
 
     var agentText: String {
-      if interrupted { return "interrupted" }
       switch agent {
-      case .exited(let code)?: return "exited \(code)"
-      case .signaled(let signal)?: return "signaled \(signal)"
-      case nil: return "not started"
+      case .exited(let code)?: "exited \(code)"
+      case .signaled(let signal)?: "signaled \(signal)"
+      case nil: interrupted ? "interrupted" : "not completed"
       }
     }
   }
 
+  /// Applies one branch's outcome. An agent that finished stays reviewable
+  /// even when the check after it was interrupted.
+  func recordOutcome(
+    _ outcome: Outcome, in session: inout FanoutSessionRecord, report: (Event) -> Void
+  ) throws {
+    try session.update(outcome.index) { branch in
+      branch.agentExit = outcome.agent.map(Self.code)
+      branch.checkExit = outcome.check.map(Self.code)
+      branch.detail =
+        outcome.error
+        ?? (outcome.interrupted && outcome.agent != nil
+          ? "the check was interrupted" : nil)
+    }
+    for event in Self.events(for: outcome) {
+      try transition(&session, outcome.index, event, report: report)
+    }
+    try markRunSession(session.branch(outcome.index), agent: outcome.agentText)
+  }
+
+  /// The transitions one outcome makes: a finished agent is `exited`, and
+  /// `checked` only when its check also finished.
+  static func events(for outcome: Outcome) -> [FanoutEvent] {
+    guard let agent = outcome.agent else {
+      return [.fail(outcome.interrupted ? .interrupted : .agent)]
+    }
+    return [.agentExited(code(agent))] + (outcome.check.map { [.checked(code($0))] } ?? [])
+  }
+
   /// Runs every branch's agent, then its check, concurrently. Output goes to
-  /// the session's bounded logs; nothing waits on a terminal.
+  /// the session's bounded logs; nothing waits on a terminal. A guest
+  /// command whose ssh ended without an exit status (a lost readiness
+  /// proof, an interrupt) is stopped in the guest, process group and all.
   func runAgents(_ launches: [Launch], session: FanoutSessionID) -> [Outcome] {
     let results = Mutex<[Outcome]>([])
     let client = context.ssh
     let config = self.config
     let check = self.check
-    let sessionLogs = launches.map { launch in
-      (
-        FanoutStore.logPath(config, session, launch.index, .agent),
-        FanoutStore.logPath(config, session, launch.index, .check)
-      )
-    }
     DispatchQueue.concurrentPerform(iterations: launches.count) { position in
       let launch = launches[position]
       var outcome = Outcome(index: launch.index)
+      defer {
+        let done = FanoutStore.donePath(config, session, launch.index)
+        let fd = open(done, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        if fd >= 0 { close(fd) }
+        results.withLock { $0.append(outcome) }
+      }
+      func run(_ argv: [String], _ kind: FanoutLogKind, pidFile: String, audit: AuditInvocation?)
+        throws -> ProcessRunner.Termination
+      {
+        let log = try FanoutLog(path: FanoutStore.logPath(config, session, launch.index, kind))
+        do {
+          return try InteractiveSSH.runCaptured(
+            client, launch.session, argv, workingDirectory: launch.invocation.workingDirectory,
+            pidFile: pidFile, audit: audit, cancelled: { Shutdown.isRequested },
+            sink: { _, bytes in log.append(bytes) })
+        } catch {
+          InteractiveSSH.stopCaptured(client, launch.running.target, pidFile: pidFile)
+          throw error
+        }
+      }
       do {
-        let log = try FanoutLog(path: sessionLogs[position].0)
-        outcome.agent = try InteractiveSSH.runCaptured(
-          client, launch.session, launch.invocation.argv,
-          workingDirectory: launch.invocation.workingDirectory, pidFile: Self.agentPIDFile,
-          audit: launch.audit, cancelled: { Shutdown.isRequested },
-          sink: { _, bytes in log.append(bytes) })
-        if Shutdown.isRequested {
+        outcome.agent = try run(
+          launch.invocation.argv, .agent, pidFile: Self.agentPIDFile, audit: launch.audit)
+        guard !Shutdown.isRequested else {
           outcome.interrupted = true
-        } else if let check {
-          let checkLog = try FanoutLog(path: sessionLogs[position].1)
-          outcome.check = try InteractiveSSH.runCaptured(
-            client, launch.session, check, workingDirectory: launch.invocation.workingDirectory,
-            pidFile: Self.checkPIDFile, cancelled: { Shutdown.isRequested },
-            sink: { _, bytes in checkLog.append(bytes) })
-          if Shutdown.isRequested { outcome.interrupted = true }
+          return
+        }
+        if let check {
+          outcome.check = try run(check, .check, pidFile: Self.checkPIDFile, audit: nil)
         }
       } catch {
-        if Shutdown.isRequested { outcome.interrupted = true }
+        outcome.interrupted = Shutdown.isRequested
         outcome.error = String(neutralizeControls("\(error)").prefix(512))
       }
-      results.withLock { $0.append(outcome) }
     }
     return results.withLock { $0 }.sorted { $0.index < $1.index }
   }

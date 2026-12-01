@@ -99,6 +99,22 @@ package struct StageReview {
   }
 
   package func textDiffs(markOmitted: Bool, stale: inout Bool) -> [String] {
+    var counts = (added: 0, removed: 0)
+    return render(markOmitted: markOmitted, stale: &stale, counts: &counts)
+  }
+
+  /// Added and removed lines across the text diffs, counted from the hunks
+  /// themselves (a content line starting `++` is still one added line).
+  package func lineCounts() -> (added: Int, removed: Int) {
+    var stale = false
+    var counts = (added: 0, removed: 0)
+    _ = render(markOmitted: false, stale: &stale, counts: &counts)
+    return counts
+  }
+
+  func render(
+    markOmitted: Bool, stale: inout Bool, counts: inout (added: Int, removed: Int)
+  ) -> [String] {
     var lines: [String] = []
     let destinationView: StageDestinationView? =
       (try? ReturnDestination(path: manifest.destination, binding: manifest.binding).open())
@@ -157,7 +173,11 @@ package struct StageReview {
       }
       lines.append("--- a/\(shown)")
       lines.append("+++ b/\(shown)")
-      lines += Self.hunks(old: old, new: new)
+      let hunks = Self.hunks(old: old, new: new)
+      let counted = Self.lineCounts(of: hunks)
+      counts.added += counted.added
+      counts.removed += counted.removed
+      lines += hunks
     }
     if stale {
       lines.append(
@@ -209,6 +229,12 @@ package struct StageReview {
 
   /// Myers edit script (`CollectionDifference`) rendered as hunks with three
   /// lines of context, capped at `lineLimit` output lines per file.
+  /// Added and removed lines of `hunks` output, whose every content line
+  /// carries one marker character.
+  static func lineCounts(of hunks: [String]) -> (added: Int, removed: Int) {
+    (hunks.count { $0.hasPrefix("+") }, hunks.count { $0.hasPrefix("-") })
+  }
+
   static func hunks(old: [String], new: [String], context: Int = 3) -> [String] {
     // Myers is O((N+M)·D): bound the work a guest-authored file can cause.
     guard old.count + new.count <= maxDiffLines else {

@@ -325,3 +325,118 @@ private func plan(_ id: String, terminal: AgentTerminalMode? = nil) throws -> Ag
     try JSONDecoder().decode(AuditFacts.Request.self, from: try JSONEncoder().encode(plain))
       == plain)
 }
+
+// MARK: Review fixes
+
+@Test func aKeptBranchLeavesEveryLaterCleanupAlone() throws {
+  for state in [FanoutBranchState.staged("ab"), .exited(0), .failed(.boot), .running] {
+    #expect(try state.next(.keep) == .kept)
+  }
+  for event in [FanoutEvent.destroy, .fail(.agent), .staged("ab"), .keep, .boot] {
+    #expect(throws: FanoutTransitionError.self) { try FanoutBranchState.kept.next(event) }
+  }
+  #expect(throws: FanoutTransitionError.self) { try FanoutBranchState.destroyed.next(.keep) }
+  let data = try JSONEncoder().encode(FanoutBranchState.kept)
+  #expect(try JSONDecoder().decode(FanoutBranchState.self, from: data) == .kept)
+}
+
+@Test func aPartialApplySpendsTheSessionsOneApply() throws {
+  #expect(try FanoutBranchState.staged("ab").next(.fail(.apply)) == .failed(.apply))
+  #expect(throws: FanoutTransitionError.self) {
+    try FanoutBranchState.failed(.apply).next(.applied("ab"))
+  }
+}
+
+@Test func aFinishedAgentStaysReviewableWhenItsCheckIsInterrupted() throws {
+  let index = try FanoutBranchIndex(1)
+  var outcome = FanoutWorkflow.Outcome(index: index)
+  outcome.agent = .exited(0)
+  outcome.interrupted = true
+  #expect(FanoutWorkflow.events(for: outcome) == [.agentExited(0)])
+  outcome.check = .exited(2)
+  #expect(FanoutWorkflow.events(for: outcome) == [.agentExited(0), .checked(2)])
+  var lost = FanoutWorkflow.Outcome(index: index)
+  #expect(FanoutWorkflow.events(for: lost) == [.fail(.agent)])
+  lost.interrupted = true
+  #expect(FanoutWorkflow.events(for: lost) == [.fail(.interrupted)])
+  outcome.agent = .signaled(9)
+  #expect(FanoutWorkflow.events(for: outcome).first == .agentExited(137))
+}
+
+@Test func aRunningSessionIsVisibleOnlyWhileItsProcessHoldsTheLock() throws {
+  let root = try scratchDirectory("fanout-active")
+  defer { removeScratch(root) }
+  let config = try sessionConfig(root)
+  let owner = try Owner.loadOrInit(config)
+  let session = try record(config, owner: owner, branches: 2)
+  try FanoutStore.save(session, config: config)
+  #expect(!FanoutStore.isActive(config, session.sessionID))
+  let fd = try FanoutStore.holdActive(config, session.sessionID)
+  #expect(FanoutStore.isActive(config, session.sessionID))
+  #expect(throws: HostError.self) { try FanoutStore.requireIdle(config, session.sessionID) }
+  #expect(throws: HostError.self) { try FanoutStore.holdActive(config, session.sessionID) }
+  let branch = session.branches[1].runSession
+  #expect(try FanoutStore.activeSession(config, owning: branch) == session.sessionID)
+  #expect(try FanoutStore.activeSession(config, owning: try HexID(randomHex(16))) == nil)
+  close(fd)
+  #expect(!FanoutStore.isActive(config, session.sessionID))
+  try FanoutStore.requireIdle(config, session.sessionID)
+  #expect(try FanoutStore.activeSession(config, owning: branch) == nil)
+}
+
+@Test func plannedNamesMatchTheNamesARunCreates() throws {
+  let id = try FanoutSessionID("0123456789ab")
+  for project in ["p", String(repeating: "long-project-name", count: 5)] {
+    for value in [1, 9, 16] {
+      let branch = try FanoutBranchIndex(value)
+      let planned = FanoutStore.plannedName(project: project, branch: branch)
+      let created = try FanoutStore.instanceName(project: project, session: id, branch: branch)
+      #expect(planned.replacingOccurrences(of: "<session>", with: id.rawValue) == created.rawValue)
+    }
+  }
+}
+
+@Test func branchesBootWithoutTheConfiguredPortForwards() throws {
+  let configured = [try PortForward(guest: 3000, host: 3000)]
+  var boot = BootOptions(
+    forwardPorts: [try PortForward(guest: 8080, host: 18080)],
+    configTarget: ConfigTarget(path: "/c.jsonc", format: .jsonc))
+  #expect(boot.forwards(configured: configured).count == 2)
+  boot.configuredForwards = false
+  #expect(boot.forwards(configured: configured) == boot.forwardPorts)
+}
+
+@Test func reviewCountsContentLinesThatLookLikeHeaders() {
+  let hunks = StageReview.hunks(old: ["a", "--x"], new: ["++i;", "a"])
+  #expect(StageReview.lineCounts(of: hunks) == (added: 1, removed: 1))
+}
+
+/// Stopping a captured command acts only on a numeric recorded id, and
+/// reaches a process that is not a group leader through the fallback.
+@Test func stoppingACapturedCommandTrustsOnlyANumericPID() throws {
+  let root = try scratchDirectory("fanout-stop")
+  defer { removeScratch(root) }
+  func stop(_ pidFile: String) throws -> Int32 {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/bin/sh")
+    process.arguments = ["-c", InteractiveSSH.stopCapturedCommand(pidFile: pidFile)]
+    try process.run()
+    process.waitUntilExit()
+    return process.terminationStatus
+  }
+  try writeFile(root + "/bad.pid", "1; touch \(root)/pwned")
+  #expect(try stop(root + "/bad.pid") == 0)
+  #expect(!FileManager.default.fileExists(atPath: root + "/pwned"))
+  // A record that is not a process id is not acted on at all.
+  #expect(FileManager.default.fileExists(atPath: root + "/bad.pid"))
+  #expect(try stop(root + "/missing.pid") == 0)
+  let sleeper = Process()
+  sleeper.executableURL = URL(fileURLWithPath: "/bin/sleep")
+  sleeper.arguments = ["30"]
+  try sleeper.run()
+  try writeFile(root + "/live.pid", "\(sleeper.processIdentifier)\n")
+  #expect(try stop(root + "/live.pid") == 0)
+  sleeper.waitUntilExit()
+  #expect(sleeper.terminationReason == .uncaughtSignal)
+  #expect(!FileManager.default.fileExists(atPath: root + "/live.pid"))
+}

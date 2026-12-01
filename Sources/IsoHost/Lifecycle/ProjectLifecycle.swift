@@ -193,7 +193,7 @@ package final class ProjectLifecycle {
       noAgents: options.boot.noAgents)
     try maybePromptForPAT(instance, repo: repo, options.boot)
     // Busy host ports fail before any VM cost.
-    let forwardSet = PortForward.merge(config: config.forwardPorts, cli: options.boot.forwardPorts)
+    let forwardSet = options.boot.forwards(configured: config.forwardPorts)
     try PortForwards.checkCollisions(forwardSet)
     try agents.requireProviderProxy(
       instance, noAgents: options.boot.noAgents,
