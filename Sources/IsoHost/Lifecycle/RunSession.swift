@@ -90,16 +90,21 @@ package enum InstanceAffinity {
       }
     }
     do {
-      if try MachineSidecar.loadIfPresent(instance)?.isDisposableRun == true { return .disposable }
+      switch try MachineSidecar.loadIfPresent(instance)?.lifecycle {
+      case .disposable?: return .disposable
+      case .kept?: return .kept
+      case .reusable?, nil: return .eligible
+      }
     } catch {
       return .unreadable(neutralizeControls("\(error)"))
     }
-    return .eligible
   }
 
   package enum Eligibility: Equatable {
     case eligible
     case disposable
+    /// A kept fan-out branch: used by name only.
+    case kept
     case unreadable(String)
   }
 }

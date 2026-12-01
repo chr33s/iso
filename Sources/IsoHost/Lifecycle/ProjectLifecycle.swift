@@ -454,6 +454,9 @@ package final class ProjectLifecycle {
     case .disposable:
       diagnostics.debug("skipping disposable instance '\(instance.name)' for project affinity")
       return false
+    case .kept:
+      diagnostics.debug("skipping kept fan-out branch '\(instance.name)' for project affinity")
+      return false
     case .unreadable(let reason):
       diagnostics.warn(
         "skipping instance '\(instance.name)' for project affinity: \(reason)")

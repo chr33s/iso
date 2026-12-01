@@ -553,6 +553,22 @@ func theConfinedTarReceiverWritesOnlyBeneathItsTree() throws {
   #expect(text.contains("interrupted, check by hand: ro/x.txt"))
 }
 
+/// A fan-out apply gives its session's one apply back only when the attempt
+/// never began: a refusal writes nothing, a partial failure may have.
+@Test func onlyAnApplyThatBeganMayHaveWritten() throws {
+  let f = try ReturnFixture()
+  defer { f.cleanup() }
+  try writeFile(f.destination + "/ro/.keep", "")
+  let manifest = try f.stage(["a.txt": "a", "ro/.keep": "", "ro/x.txt": "x"])
+  #expect(!WorkspaceTransfer.applyMayHaveWritten(f.instance, stageID: manifest.id))
+  #expect(returnError { _ = try f.apply(String(repeating: "0", count: manifest.id.count)) } != nil)
+  #expect(!WorkspaceTransfer.applyMayHaveWritten(f.instance, stageID: manifest.id))
+  chmod(f.destination + "/ro", 0o500)
+  defer { chmod(f.destination + "/ro", 0o700) }
+  #expect(throws: StageApplyError.self) { _ = try f.apply(manifest.id) }
+  #expect(WorkspaceTransfer.applyMayHaveWritten(f.instance, stageID: manifest.id))
+}
+
 @Test func aFailedCreateReportsTheCreatedRoot() throws {
   let f = try ReturnFixture(createDestination: false)
   defer { f.cleanup() }

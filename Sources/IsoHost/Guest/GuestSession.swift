@@ -544,6 +544,8 @@ package enum InteractiveSSH {
   /// A headless guest command for `iso run --fanout`: no terminal, stdin at
   /// /dev/null, output to `sink`. The guest shell writes its process id to
   /// `pidFile` before it execs `command`, so `stopCaptured` can end it.
+  /// ssh's own failure status (255: a lost connection or an ssh error) is
+  /// thrown, never reported as the command's exit.
   package static func runCaptured(
     _ client: SSHClient, _ workload: WorkloadSession, _ command: [String],
     workingDirectory: GuestPath, pidFile: String, audit: AuditInvocation? = nil,
@@ -552,41 +554,64 @@ package enum InteractiveSSH {
   ) throws -> ProcessRunner.Termination {
     let session = workload.session
     guard let ssh = client.sshExecutable() else { throw HostError("Failed to launch SSH") }
-    let remote =
-      "echo $$ > \(shellEscape(pidFile)) && "
-      + "cd \(shellEscape(workingDirectory.rawValue)) && exec "
-      + command.map(shellEscape).joined(separator: " ")
-    let launch = try session.env.prepare(remote, terminal: .requested)
-      .launch(session.target, base: client.environment, pty: false)
+    let launch = try session.env.prepare(
+      capturedCommand(command, workingDirectory: workingDirectory, pidFile: pidFile).rendered,
+      terminal: .requested
+    ).launch(session.target, base: client.environment, pty: false)
     try revalidate(workload, audit: audit)
     audit?.handoff(pty: false, forwarded: session.env.names)
+    let termination: ProcessRunner.Termination
     do {
-      let termination = try workload.streamed(
+      termination = try workload.streamed(
         client,
         client.request(ssh, launch.arguments, environment: launch.environment)
           .with(deadline: .unbounded).with(overflow: .drain),
         cancelled: cancelled, sink: sink)
-      audit?.transportEnded(termination)
-      return termination
     } catch {
       audit?.transportFailed(.sessionError)
       throw error
     }
+    audit?.transportEnded(termination)
+    guard termination != .exited(sshFailureStatus) else {
+      throw HostError(
+        "ssh ended with status \(sshFailureStatus) (a lost connection or an ssh error); the guest command's outcome is unknown"
+      )
+    }
+    return termination
   }
 
-  /// Ends a `runCaptured` command and everything it started: sshd runs the
+  /// The status ssh exits with on its own failure.
+  static let sshFailureStatus: Int32 = 255
+
+  static func capturedCommand(_ command: [String], workingDirectory: GuestPath, pidFile: String)
+    -> RemoteCommand
+  {
+    var remote = RemoteCommand().literal("echo $$ > ").arg(pidFile).literal(" && cd ")
+      .arg(workingDirectory.rawValue).literal(" && exec")
+    for word in command { remote = remote.literal(" ").arg(word) }
+    return remote
+  }
+
+  /// How long one stop may take; a guest that stalls it costs this much.
+  static let stopDeadline: Duration = .seconds(15)
+
+  /// Ends `runCaptured` commands and everything they started: sshd runs a
   /// command's shell as a session leader, so the recorded process id is
-  /// also its process group. Best effort: the guest is untrusted and may
-  /// already have exited.
-  package static func stopCaptured(_ client: SSHClient, _ target: SSHTarget, pidFile: String) {
-    _ = client.capture(target, stopCapturedCommand(pidFile: pidFile))
+  /// also its process group. One bounded ssh per call. Best effort: the
+  /// guest is untrusted and may already have exited.
+  package static func stopCaptured(_ client: SSHClient, _ target: SSHTarget, pidFiles: [String]) {
+    _ = client.capture(
+      target, stopCapturedCommand(pidFiles: pidFiles).rendered, deadline: stopDeadline)
   }
 
-  static func stopCapturedCommand(pidFile: String) -> String {
-    let quoted = shellEscape(pidFile)
-    return
-      "p=$(cat \(quoted) 2>/dev/null); case \"$p\" in ''|*[!0-9]*) exit 0 ;; esac; "
-      + "kill -TERM -- \"-$p\" 2>/dev/null || kill -TERM \"$p\" 2>/dev/null; rm -f \(quoted); true"
+  /// Reads each pid file only if it is a regular file, not a link (a FIFO
+  /// would block the read), at most 32 bytes, and acts only on a number.
+  static func stopCapturedCommand(pidFiles: [String]) -> RemoteCommand {
+    var remote = RemoteCommand().literal("for f in")
+    for file in pidFiles { remote = remote.literal(" ").arg(file) }
+    return remote.literal(
+      #"; do [ -f "$f" ] && [ ! -L "$f" ] || continue; p=$(head -c 32 "$f" 2>/dev/null); case "$p" in ''|*[!0-9]*) continue ;; esac; kill -TERM -- "-$p" 2>/dev/null || kill -TERM "$p" 2>/dev/null; rm -f "$f"; done; true"#
+    )
   }
 
   /// Like `run`, but returns the ssh status and can skip the PTY. Used by

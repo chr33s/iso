@@ -34,6 +34,7 @@ package struct FanoutWorkflow {
   /// The guest file each branch's shell records its process id in.
   static let agentPIDFile = "/tmp/iso-fanout-agent.pid"
   static let checkPIDFile = "/tmp/iso-fanout-check.pid"
+  static let pidFiles = [agentPIDFile, checkPIDFile]
 
   package enum Event {
     case admission(FanoutAdmission)
@@ -64,6 +65,13 @@ package struct FanoutWorkflow {
   package func execute(
     confirmPreparation: (String) -> Bool, report: (Event) -> Void
   ) throws -> FanoutSessionRecord {
+    // Held from admission until every branch has booted (and holds its
+    // lease): two fan-outs started together never both count the same
+    // free capacity.
+    let admissionLock = try FanoutStore.lockAdmission(config) {
+      diagnostics.log(.info, "Waiting for another fan-out run to finish booting its branches")
+    }
+    defer { admissionLock.release() }
     let (planned, admission) = try preflight()
     report(.admission(admission))
     guard admission.admitted else {
@@ -89,7 +97,7 @@ package struct FanoutWorkflow {
     // Held until this process exits: review, apply and cleanup refuse a
     // session that is still running.
     let active = try FanoutStore.holdActive(config, sessionID)
-    defer { close(active) }
+    defer { active.release() }
     let (record, input) = try begin(
       sessionID, owner: owner, planned: planned, directory: directory)
     defer { input.remove() }
@@ -112,6 +120,9 @@ package struct FanoutWorkflow {
       }
     }
 
+    // Every branch has its copy; the agents run for a long time after.
+    input.remove()
+    admissionLock.release()
     if !launches.isEmpty && !Shutdown.isRequested {
       report(.launched(launches.count))
       for outcome in runAgents(launches, session: sessionID) {
@@ -120,9 +131,13 @@ package struct FanoutWorkflow {
     }
 
     if Shutdown.isRequested {
+      // Every branch at once, each bounded: an interrupt waits for one stop.
+      let client = context.ssh
+      let targets = launches.map(\.running.target)
+      DispatchQueue.concurrentPerform(iterations: targets.count) { position in
+        InteractiveSSH.stopCaptured(client, targets[position], pidFiles: Self.pidFiles)
+      }
       for launch in launches {
-        InteractiveSSH.stopCaptured(context.ssh, launch.running.target, pidFile: Self.agentPIDFile)
-        InteractiveSSH.stopCaptured(context.ssh, launch.running.target, pidFile: Self.checkPIDFile)
         if case .running = try session.branch(launch.index).state {
           try transition(&session, launch.index, .fail(.interrupted), report: report)
         }
@@ -277,15 +292,21 @@ package struct FanoutWorkflow {
     try session.update(outcome.index) { branch in
       branch.agentExit = outcome.agent.map(Self.code)
       branch.checkExit = outcome.check.map(Self.code)
-      branch.detail =
-        outcome.error
-        ?? (outcome.interrupted && outcome.agent != nil
-          ? "the check was interrupted" : nil)
+      branch.detail = Self.detail(for: outcome, checkRequested: check != nil)
     }
     for event in Self.events(for: outcome) {
       try transition(&session, outcome.index, event, report: report)
     }
     try markRunSession(session.branch(outcome.index), agent: outcome.agentText)
+  }
+
+  /// What the record says about an outcome beyond its exit codes.
+  static func detail(for outcome: Outcome, checkRequested: Bool) -> String? {
+    if let error = outcome.error { return error }
+    guard outcome.interrupted, outcome.agent != nil, checkRequested, outcome.check == nil else {
+      return nil
+    }
+    return "interrupted before the check finished"
   }
 
   /// The transitions one outcome makes: a finished agent is `exited`, and
@@ -325,7 +346,7 @@ package struct FanoutWorkflow {
             pidFile: pidFile, audit: audit, cancelled: { Shutdown.isRequested },
             sink: { _, bytes in log.append(bytes) })
         } catch {
-          InteractiveSSH.stopCaptured(client, launch.running.target, pidFile: pidFile)
+          InteractiveSSH.stopCaptured(client, launch.running.target, pidFiles: [pidFile])
           throw error
         }
       }

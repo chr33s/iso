@@ -101,19 +101,20 @@ package struct AgentAdapterID: Hashable, Sendable, CustomStringConvertible, Coda
 
 /// 32 lowercase hex characters. Used for run sessions and launch records so
 /// a file name cannot carry a path.
+/// Whether `raw` is exactly `length` lowercase hex characters, the form of
+/// every generated id.
+package func isLowercaseHex(_ raw: String, length: Int) -> Bool {
+  raw.utf8.count == length
+    && raw.utf8.allSatisfy { (0x30...0x39).contains($0) || (0x61...0x66).contains($0) }
+}
+
 package struct HexID: Hashable, Sendable, CustomStringConvertible, Codable {
   package static let length = 32
   package let rawValue: String
 
   package init(_ raw: String) throws(ValidationError) {
-    guard raw.utf8.count == Self.length else {
+    guard isLowercaseHex(raw, length: Self.length) else {
       throw ValidationError("id must be \(Self.length) lowercase hex characters")
-    }
-    for scalar in raw.unicodeScalars {
-      let hex = ("0"..."9").contains(scalar) || ("a"..."f").contains(scalar)
-      guard hex else {
-        throw ValidationError("id must be \(Self.length) lowercase hex characters")
-      }
     }
     rawValue = raw
   }

@@ -186,7 +186,7 @@ def build_state(home):
         "agent": "claude", "image": "default", "check": ["make", "test"], "applied_branch": None,
         "branches": [
             {"index": 1, "instance": "proj-fo0123456789ab-b1", "run_session": "1" * 32,
-             "state": {"state": "staged", "stage_id": "00ff"}, "agent_exit": 0, "check_exit": 1},
+             "state": {"state": "staged", "stage_id": "00ff00ff00ff00ff"}, "agent_exit": 0, "check_exit": 1},
             {"index": 2, "instance": "proj-fo0123456789ab-b2", "run_session": "2" * 32,
              "state": {"state": "failed", "reason": "boot"}, "detail": "boot \u001b[31mfailed"},
         ],

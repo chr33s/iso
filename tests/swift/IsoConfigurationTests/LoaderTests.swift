@@ -885,6 +885,17 @@ private func uncommentedTemplateMember(_ marker: String) throws -> String {
   #expect(custom.run.fanout.reserve == FanoutReserve(memoryMiB: 0, vcpus: 2, diskGiB: 50))
 }
 
+@Test func everyCommandOverrideKeepsTheRunConfiguration() throws {
+  let custom = try load(#"{"run": {"fanout": {"max": 8}}}"#)
+  let copies = [
+    custom.overridingVM(vcpus: 2, memory: nil, templateSize: nil),
+    custom.droppingHeaderedMCPServers(), custom.overridingProxyMode(.auto),
+    custom.overridingTransport(.vmnet), custom.overridingEgress(.none),
+    custom.replacingGitHub(nil), custom.disablingGitHub(),
+  ]
+  for copy in copies { #expect(copy.run == custom.run) }
+}
+
 @Test func runFanoutRejectsOutOfRangeAndUnknownFields() {
   for max in [0, 1, 17] {
     let error = fieldError(#"{"run": {"fanout": {"max": \#(max)}}}"#)

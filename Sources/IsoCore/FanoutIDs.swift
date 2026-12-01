@@ -5,9 +5,7 @@ package struct FanoutSessionID: Hashable, Sendable, CustomStringConvertible, Cod
   package let rawValue: String
 
   package init(_ raw: String) throws(ValidationError) {
-    guard raw.utf8.count == Self.length,
-      raw.unicodeScalars.allSatisfy({ ("0"..."9").contains($0) || ("a"..."f").contains($0) })
-    else {
+    guard isLowercaseHex(raw, length: Self.length) else {
       throw ValidationError("fan-out session id must be \(Self.length) lowercase hex characters")
     }
     rawValue = raw

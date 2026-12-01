@@ -280,7 +280,10 @@ struct RunCleanup: ParsableCommand {
           context.output.out(
             "\(record.sessionID) \(record.state.rawValue) \(RunWorkflow.describe(decision))")
         }
-        for record in try FanoutStore.list(context.config) {
+        let fanouts = FanoutStore.list(context.config) { id, error in
+          context.output.error("fan-out session \(id): unreadable record: \(error)")
+        }
+        for record in fanouts {
           context.output.out(
             "fanout \(record.sessionID) \(record.branches.count) branches: `iso run-cleanup --session \(record.sessionID)` or `iso fanout cleanup \(record.sessionID)`"
           )

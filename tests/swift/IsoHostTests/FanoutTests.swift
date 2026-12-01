@@ -1,6 +1,7 @@
 import Foundation
 import IsoConfiguration
 import IsoCore
+import Synchronization
 import Testing
 
 @testable import IsoHost
@@ -49,8 +50,8 @@ import Testing
 
 @Test func fanoutBranchStateRoundTripsAndRejectsMalformedRecords() throws {
   for state in [
-    FanoutBranchState.pending, .booting, .running, .exited(-1), .checked(137), .staged("0a1b"),
-    .applied("ffff"), .failed(.interrupted), .destroyed,
+    FanoutBranchState.pending, .booting, .running, .exited(-1), .checked(137),
+    .staged("0123456789abcdef"), .applied("ffffffffffffffff"), .failed(.interrupted), .destroyed,
   ] {
     let data = try JSONEncoder().encode(state)
     #expect(try JSONDecoder().decode(FanoutBranchState.self, from: data) == state)
@@ -58,6 +59,7 @@ import Testing
   for bad in [
     #"{"state":"staged","stage_id":"../x"}"#, #"{"state":"staged"}"#, #"{"state":"won"}"#,
     #"{"state":"failed","reason":"guest"}"#, #"{"state":"exited"}"#,
+    #"{"state":"staged","stage_id":"0a1b"}"#,
   ] {
     #expect(throws: (any Error).self, "\(bad)") {
       try JSONDecoder().decode(FanoutBranchState.self, from: Data(bad.utf8))
@@ -179,8 +181,8 @@ private func record(_ config: IsoConfig, owner: Owner, branches: Int) throws
   let second = try FanoutBranchIndex(2)
   try session.checkApply(first)
   try session.update(first) {
-    $0.state = .staged("ab")
-    try $0.apply(.applied("ab"))
+    $0.state = .staged("0123456789abcdef")
+    try $0.apply(.applied("0123456789abcdef"))
   }
   session.appliedBranch = first
   #expect(throws: HostError.self) { try session.checkApply(second) }
@@ -190,7 +192,7 @@ private func record(_ config: IsoConfig, owner: Owner, branches: Int) throws
   let loaded = try #require(try FanoutStore.load(config, session.sessionID))
   #expect(loaded == session)
   #expect(throws: HostError.self) { try loaded.checkApply(second) }
-  #expect(try FanoutStore.list(config).map(\.sessionID) == [session.sessionID])
+  #expect(FanoutStore.list(config).map(\.sessionID) == [session.sessionID])
   try FanoutStore.remove(config, session.sessionID)
   #expect(try FanoutStore.load(config, session.sessionID) == nil)
 }
@@ -363,6 +365,20 @@ private func plan(_ id: String, terminal: AgentTerminalMode? = nil) throws -> Ag
   #expect(FanoutWorkflow.events(for: outcome).first == .agentExited(137))
 }
 
+@Test func onlyARequestedCheckIsReportedInterrupted() throws {
+  var outcome = FanoutWorkflow.Outcome(index: try FanoutBranchIndex(1))
+  outcome.agent = .exited(0)
+  outcome.interrupted = true
+  #expect(FanoutWorkflow.detail(for: outcome, checkRequested: false) == nil)
+  #expect(
+    FanoutWorkflow.detail(for: outcome, checkRequested: true)
+      == "interrupted before the check finished")
+  outcome.check = .exited(1)
+  #expect(FanoutWorkflow.detail(for: outcome, checkRequested: true) == nil)
+  outcome.error = "boom"
+  #expect(FanoutWorkflow.detail(for: outcome, checkRequested: false) == "boom")
+}
+
 @Test func aRunningSessionIsVisibleOnlyWhileItsProcessHoldsTheLock() throws {
   let root = try scratchDirectory("fanout-active")
   defer { removeScratch(root) }
@@ -371,14 +387,25 @@ private func plan(_ id: String, terminal: AgentTerminalMode? = nil) throws -> Ag
   let session = try record(config, owner: owner, branches: 2)
   try FanoutStore.save(session, config: config)
   #expect(!FanoutStore.isActive(config, session.sessionID))
-  let fd = try FanoutStore.holdActive(config, session.sessionID)
+  let running = session.branches[0].index
+  // A record left `running` by a run that died is finished for `logs --follow`.
+  #expect(FanoutStore.branchFinished(config, session.sessionID, running))
+  let active = try FanoutStore.holdActive(config, session.sessionID)
+  #expect(!FanoutStore.branchFinished(config, session.sessionID, running))
   #expect(FanoutStore.isActive(config, session.sessionID))
   #expect(throws: HostError.self) { try FanoutStore.requireIdle(config, session.sessionID) }
   #expect(throws: HostError.self) { try FanoutStore.holdActive(config, session.sessionID) }
   let branch = session.branches[1].runSession
   #expect(try FanoutStore.activeSession(config, owning: branch) == session.sessionID)
   #expect(try FanoutStore.activeSession(config, owning: try HexID(randomHex(16))) == nil)
-  close(fd)
+  // An unrelated record that cannot be read hides nothing.
+  let garbage = try FanoutStore.newID()
+  try writeFile(FanoutStore.path(config, garbage), "{not json")
+  #expect(try FanoutStore.activeSession(config, owning: branch) == session.sessionID)
+  var unreadable: [FanoutSessionID] = []
+  #expect(FanoutStore.list(config) { id, _ in unreadable.append(id) }.count == 1)
+  #expect(unreadable == [garbage])
+  active.release()
   #expect(!FanoutStore.isActive(config, session.sessionID))
   try FanoutStore.requireIdle(config, session.sessionID)
   #expect(try FanoutStore.activeSession(config, owning: branch) == nil)
@@ -407,19 +434,26 @@ private func plan(_ id: String, terminal: AgentTerminalMode? = nil) throws -> Ag
 }
 
 @Test func reviewCountsContentLinesThatLookLikeHeaders() {
-  let hunks = StageReview.hunks(old: ["a", "--x"], new: ["++i;", "a"])
-  #expect(StageReview.lineCounts(of: hunks) == (added: 1, removed: 1))
+  let diff = StageReview.diff(old: ["a", "--x"], new: ["++i;", "a"])
+  #expect(diff.added == 1 && diff.removed == 1 && diff.complete)
+  // Counted from the whole edit script, not the truncated hunks.
+  let long = StageReview.diff(old: [], new: (0..<2000).map { "line \($0)" })
+  #expect(long.added == 2000 && long.hunks.count <= StageReview.lineLimit + 1)
+  // A skipped diff is not counted, and says so.
+  let many = (0..<6000).map(String.init)
+  #expect(!StageReview.diff(old: many, new: many.reversed()).complete)
 }
 
-/// Stopping a captured command acts only on a numeric recorded id, and
-/// reaches a process that is not a group leader through the fallback.
+/// Stopping a captured command acts only on a numeric id read from a
+/// regular file, never blocks on a FIFO, and reaches a process that is not a
+/// group leader through the fallback.
 @Test func stoppingACapturedCommandTrustsOnlyANumericPID() throws {
   let root = try scratchDirectory("fanout-stop")
   defer { removeScratch(root) }
-  func stop(_ pidFile: String) throws -> Int32 {
+  func stop(_ pidFiles: String...) throws -> Int32 {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/bin/sh")
-    process.arguments = ["-c", InteractiveSSH.stopCapturedCommand(pidFile: pidFile)]
+    process.arguments = ["-c", InteractiveSSH.stopCapturedCommand(pidFiles: pidFiles).rendered]
     try process.run()
     process.waitUntilExit()
     return process.terminationStatus
@@ -430,13 +464,57 @@ private func plan(_ id: String, terminal: AgentTerminalMode? = nil) throws -> Ag
   // A record that is not a process id is not acted on at all.
   #expect(FileManager.default.fileExists(atPath: root + "/bad.pid"))
   #expect(try stop(root + "/missing.pid") == 0)
+  #expect(mkfifo(root + "/fifo.pid", 0o600) == 0)
+  let started = ContinuousClock.now
+  #expect(try stop(root + "/fifo.pid", root + "/missing.pid") == 0)
+  #expect(ContinuousClock.now - started < .seconds(5))
   let sleeper = Process()
   sleeper.executableURL = URL(fileURLWithPath: "/bin/sleep")
   sleeper.arguments = ["30"]
   try sleeper.run()
   try writeFile(root + "/live.pid", "\(sleeper.processIdentifier)\n")
-  #expect(try stop(root + "/live.pid") == 0)
+  #expect(try stop(root + "/bad.pid", root + "/live.pid") == 0)
   sleeper.waitUntilExit()
   #expect(sleeper.terminationReason == .uncaughtSignal)
   #expect(!FileManager.default.fileExists(atPath: root + "/live.pid"))
+}
+
+/// Two fan-outs never admit against the same free capacity: the second
+/// waits until the first has booted its branches.
+@Test func fanoutAdmissionIsSerializedAcrossRuns() throws {
+  let root = try scratchDirectory("fanout-admission-lock")
+  defer { removeScratch(root) }
+  let config = try sessionConfig(root)
+  var waited = false
+  let first = try FanoutStore.lockAdmission(config) { waited = true }
+  #expect(!waited)
+  final class Waited: Sendable { let value = Mutex(false) }
+  let secondWaited = Waited()
+  let acquired = DispatchSemaphore(value: 0)
+  Thread {
+    let second = try? FanoutStore.lockAdmission(config) {
+      secondWaited.value.withLock { $0 = true }
+    }
+    second?.release()
+    acquired.signal()
+  }.start()
+  #expect(acquired.wait(timeout: .now() + 0.5) == .timedOut)
+  #expect(secondWaited.value.withLock { $0 })
+  first.release()
+  #expect(acquired.wait(timeout: .now() + 5) == .success)
+}
+
+/// `iso fanout cleanup` discards a branch's stage only after the instance
+/// passed every identity check a destroy needs.
+@Test func cleanupDiscardsAStageOnlyForAProvenInstance() throws {
+  typealias Decision = RunSessionStore.CleanupDecision
+  #expect(FanoutSessions.provesIdentity(Decision.leave(.pendingStage, "")))
+  #expect(FanoutSessions.provesIdentity(Decision.leave(.dryRun, "")))
+  for reason in [
+    RunSessionStore.LeaveReason.active, .noInstance, .noMarker, .markerMismatch, .foreignSandbox,
+    .sandboxMismatch, .noSandboxRecord,
+  ] {
+    #expect(!FanoutSessions.provesIdentity(Decision.leave(reason, "")))
+  }
+  #expect(!FanoutSessions.provesIdentity(Decision.destroy(try InstanceName("x"))))
 }

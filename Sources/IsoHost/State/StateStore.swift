@@ -207,6 +207,10 @@ package struct Owner: Sendable, Equatable, Codable {
 package enum InstanceLifecycle: String, Sendable, Codable {
   case reusable
   case disposable
+  /// A fan-out branch `iso fanout cleanup --keep` handed over: an ordinary
+  /// instance used by name, never adopted by project affinity (it shares
+  /// the project directory with the instance that owns it).
+  case kept
 }
 
 /// `apple-machine.json`, written once creation has completed.
@@ -277,10 +281,11 @@ package struct MachineSidecar: Sendable, Equatable, Codable {
     return copy
   }
 
-  /// `iso fanout cleanup --keep K`: the kept branch becomes an ordinary instance.
-  package func markingReusable() -> MachineSidecar {
+  /// `iso fanout cleanup --keep K`: the kept branch becomes an ordinary
+  /// instance, used by name.
+  package func markingKept() -> MachineSidecar {
     var copy = self
-    copy.lifecycle = .reusable
+    copy.lifecycle = .kept
     return copy
   }
 

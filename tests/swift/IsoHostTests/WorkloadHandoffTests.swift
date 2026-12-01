@@ -382,3 +382,17 @@ private func supervisedWorkloadEndsWhenItsProofIsLost(launch: SupervisedLaunch) 
   }
   #expect(!FileManager.default.fileExists(atPath: argv))
 }
+
+/// ssh's own failure status is a lost transport, not the agent's exit: it
+/// is thrown so the branch is never staged as if the agent had finished.
+@Test func aCapturedLaunchWhoseSSHFailsIsNotAnExit() throws {
+  let guest = try FakeGuest()
+  defer { guest.remove() }
+  try writeFile(guest.root + "/bin/ssh", "#!/bin/sh\nexit 255\n", mode: 0o755)
+  let session = try WorkloadSession(session: SSHSession(target: guest.target), supervision: nil) {}
+  #expect(throws: HostError.self) {
+    try InteractiveSSH.runCaptured(
+      guest.client, session, ["true"], workingDirectory: GuestPath("/workspace"),
+      pidFile: "/tmp/p", cancelled: { false }, sink: { _, _ in })
+  }
+}

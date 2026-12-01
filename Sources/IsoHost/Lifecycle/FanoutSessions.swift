@@ -54,6 +54,9 @@ package struct FanoutSessions {
     package let typeChanges: Int
     package let linesAdded: Int
     package let linesRemoved: Int
+    /// False when some changed file was not counted: the line counts are a
+    /// lower bound.
+    package let linesComplete: Bool
     package let sensitive: Int
     package let applicable: Bool
 
@@ -68,6 +71,7 @@ package struct FanoutSessions {
       let counts = StageReview(selected).lineCounts()
       linesAdded = counts.added
       linesRemoved = counts.removed
+      linesComplete = counts.complete
     }
   }
 
@@ -129,7 +133,9 @@ package struct FanoutSessions {
       let branch = row.branch
       func code(_ value: Int32?) -> String { value.map(String.init) ?? "-" }
       let stage = row.stage
-      let linesText = stage.map { "+\($0.linesAdded)/-\($0.linesRemoved)" } ?? "-"
+      let linesText =
+        stage.map { "+\($0.linesAdded)/-\($0.linesRemoved)" + ($0.linesComplete ? "" : "+") }
+        ?? "-"
       let sensitive = stage.map { $0.sensitive > 0 ? "yes (\($0.sensitive))" : "no" } ?? "-"
       lines.append(
         [
@@ -184,12 +190,15 @@ package struct FanoutSessions {
         WorkspaceTransfer.ApplyRequest(
           stageID: stageID, replace: true, sensitive: approveSensitive),
         configuredPolicy: config.policy, confirm: confirm)
-    } catch let refused as ReturnError {
-      // Held before the first write: the session may still apply a branch.
-      record.appliedBranch = nil
-      try FanoutStore.save(record, config: config)
-      throw refused
     } catch {
+      // Without an attempt record nothing was written (a refusal, a declined
+      // confirmation, a lock or preflight error): the session may still
+      // apply a branch.
+      guard WorkspaceTransfer.applyMayHaveWritten(instance, stageID: stageID) else {
+        record.appliedBranch = nil
+        try FanoutStore.save(record, config: config)
+        throw error
+      }
       try record.update(index) {
         $0.detail = String(neutralizeControls("\(error)").prefix(512))
         try $0.apply(.fail(.apply))
@@ -287,9 +296,7 @@ package struct FanoutSessions {
         let running = try? context.backend.asRunning(instance)
       {
         InteractiveSSH.stopCaptured(
-          context.ssh, running.target, pidFile: FanoutWorkflow.agentPIDFile)
-        InteractiveSSH.stopCaptured(
-          context.ssh, running.target, pidFile: FanoutWorkflow.checkPIDFile)
+          context.ssh, running.target, pidFiles: FanoutWorkflow.pidFiles)
       }
       let outcome = try destroy(branch, discardStage: false)
       try record.update(branch.index) {
@@ -328,11 +335,14 @@ package struct FanoutSessions {
       return instance(branch) == nil
         ? .absent : .left("no run session \(branch.runSession); not deleted")
     }
-    if discardStage, let instance = instance(branch) {
-      _ = try transfer.discardStage(instance)
-    }
     if [.running, .creating, .ready, .retained, .finalizing].contains(session.state) {
       session.state = .cleanupPending
+    }
+    // The stage goes only once the instance is proven to be this branch's.
+    if discardStage, let instance = instance(branch),
+      Self.provesIdentity(try RunSessionStore.reconcile(config, session: session, dryRun: true))
+    {
+      _ = try transfer.discardStage(instance)
     }
     let audit = AuditStore(config: config)
     switch try RunSessionStore.reconcile(config, session: session, dryRun: false) {
@@ -362,12 +372,21 @@ package struct FanoutSessions {
     }
   }
 
+  /// Whether a dry-run decision passed every identity check: only its
+  /// pending stage, or nothing at all, held the destroy back.
+  static func provesIdentity(_ decision: RunSessionStore.CleanupDecision) -> Bool {
+    switch decision {
+    case .leave(.pendingStage, _), .leave(.dryRun, _): true
+    case .leave, .destroy: false
+    }
+  }
+
   /// The kept branch leaves the session: its disposable marker is removed
   /// and its sandbox record marked reusable, so it is an ordinary instance.
   func keepBranch(_ branch: FanoutBranch) throws -> BranchCleanup {
     guard let instance = instance(branch) else { return .absent }
     if let sidecar = try MachineSidecar.loadIfPresent(instance) {
-      try sidecar.markingReusable().save(instance)
+      try sidecar.markingKept().save(instance)
     }
     try StateStore.removeIfPresent(DisposableMarker.path(instance))
     if var session = try RunSessionStore.load(config, branch.runSession) {

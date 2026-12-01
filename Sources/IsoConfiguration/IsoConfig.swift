@@ -125,7 +125,7 @@ package struct IsoConfig: Sendable, Equatable {
     editor: EditorConfig, execution: ExecutionConfig = .defaults, policy: CompiledPolicy?,
     network: NetworkConfig = .defaults, workspaceInput: WorkspaceInputConfig = .defaults,
     revokedGrantIDs: [String] = [], computerUse: ComputerUseConfig = .off,
-    coreAI: CoreAIConfig? = nil, run: RunConfig = .defaults
+    coreAI: CoreAIConfig? = nil, run: RunConfig
   ) {
     self.run = run
     self.computerUse = computerUse
@@ -674,7 +674,7 @@ extension IsoConfig {
       egress: egress, egressFilter: egressFilter, limits: limits, securityPreset: securityPreset,
       editor: editor, execution: execution, policy: policy, network: network,
       workspaceInput: workspaceInput, revokedGrantIDs: revokedGrantIDs, computerUse: computerUse,
-      coreAI: coreAI)
+      coreAI: coreAI, run: run)
   }
 
   /// Every agent's section, by configuration key. Checks that apply to all
@@ -725,7 +725,7 @@ extension IsoConfig {
       workspacePull: workspacePull, egress: egress, egressFilter: egressFilter, limits: limits,
       securityPreset: securityPreset, editor: editor, execution: execution, policy: policy,
       network: network, workspaceInput: workspaceInput, revokedGrantIDs: revokedGrantIDs,
-      computerUse: computerUse, coreAI: coreAI)
+      computerUse: computerUse, coreAI: coreAI, run: run)
   }
 
   /// Both agents with one more MCP server. Does not rewrite the config file.
@@ -747,7 +747,7 @@ extension IsoConfig {
       workspacePull: workspacePull, egress: egress, egressFilter: egressFilter, limits: limits,
       securityPreset: securityPreset, editor: editor, execution: execution, policy: policy,
       network: network, workspaceInput: workspaceInput, revokedGrantIDs: revokedGrantIDs,
-      computerUse: computerUse, coreAI: coreAI)
+      computerUse: computerUse, coreAI: coreAI, run: run)
   }
 
   /// This command's `proxy.mode` override. Does not rewrite the config file.
@@ -763,7 +763,7 @@ extension IsoConfig {
       workspacePull: workspacePull, egress: egress, egressFilter: egressFilter, limits: limits,
       securityPreset: securityPreset, editor: editor, execution: execution, policy: policy,
       network: network, workspaceInput: workspaceInput, revokedGrantIDs: revokedGrantIDs,
-      computerUse: computerUse, coreAI: coreAI)
+      computerUse: computerUse, coreAI: coreAI, run: run)
   }
 
   /// The configuration under an instance's recorded transport.
@@ -777,7 +777,7 @@ extension IsoConfig {
       workspacePull: workspacePull, egress: egress, egressFilter: egressFilter, limits: limits,
       securityPreset: securityPreset, editor: editor, execution: execution, policy: policy,
       network: NetworkConfig(transport: transport), workspaceInput: workspaceInput,
-      revokedGrantIDs: revokedGrantIDs, computerUse: computerUse, coreAI: coreAI)
+      revokedGrantIDs: revokedGrantIDs, computerUse: computerUse, coreAI: coreAI, run: run)
   }
 
   /// Why `egress` cannot run over `network.transport`, or nil. Brokered has
@@ -800,7 +800,7 @@ extension IsoConfig {
       workspacePull: workspacePull, egress: mode, egressFilter: filter, limits: limits,
       securityPreset: securityPreset, editor: editor, execution: execution, policy: policy,
       network: network, workspaceInput: workspaceInput, revokedGrantIDs: revokedGrantIDs,
-      computerUse: computerUse, coreAI: coreAI)
+      computerUse: computerUse, coreAI: coreAI, run: run)
   }
 }
 

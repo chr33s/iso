@@ -228,3 +228,23 @@ private struct PushFixture {
   #expect(lstat(guest + "/src/f2.txt", &info) == 0 && info.st_mode & S_IFMT == S_IFREG)
   #expect(FileManager.default.isExecutableFile(atPath: guest + "/tool.sh"))
 }
+
+/// A guest that swaps a sent directory for a link to a copy of it cannot
+/// make the host skip the files under it: the extract replaces the link,
+/// and every file must be in that send.
+@Test func aFileUnderADirectorySwappedForALinkIsSentAgain() throws {
+  let fixture = try PushFixture()
+  defer { fixture.remove() }
+  _ = try fixture.push()
+  let guest = fixture.guest
+  try FileManager.default.moveItem(atPath: guest + "/src", toPath: fixture.root + "/elsewhere")
+  try FileManager.default.createSymbolicLink(
+    atPath: guest + "/src", withDestinationPath: fixture.root + "/elsewhere")
+  let output = try fixture.push()
+  #expect(output.contains("Sending 21 of 22 entries"))
+  var info = stat()
+  #expect(lstat(guest + "/src", &info) == 0 && info.st_mode & S_IFMT == S_IFDIR)
+  for index in 0..<20 {
+    #expect(fixture.guestText("src/f\(index).txt") == "content \(index)\n")
+  }
+}

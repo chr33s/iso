@@ -563,7 +563,9 @@ iso run <agent> --fanout N [--image NAME | --profile LIST]
    "never"`. Antigravity declares none. Any other request is a usage error
    (exit 2) before anything starts.
 2. Admission (see [`run.fanout`](configuration.md#run)) refuses the whole run
-   when N branches do not fit.
+   when N branches do not fit. Fan-out runs on one host are admitted one at
+   a time: a second run waits until the first has booted its branches, so
+   both never count the same free capacity.
 3. One immutable snapshot of the workspace is captured, with the same input
    rules as `iso push`; every branch receives exactly those bytes.
 4. Each branch `<project>-fo<SESSION>-b<K>` is a disposable instance with its
@@ -575,10 +577,12 @@ iso run <agent> --fanout N [--image NAME | --profile LIST]
    replaced) under the session; `iso fanout logs` shows it.
 6. When an agent exits, the check runs; each branch's workspace is then
    staged through the ordinary [staged pull](workspaces.md#pulling-guest-to-host).
+   A branch whose ssh connection failed (status 255) is recorded
+   `failed(agent)` and its guest command is stopped; it is not staged.
 
 The command prints the session id on stdout and exits 1 when no branch produced a stage. Nothing is applied. Ctrl-C or a
-closed terminal stops every agent and check, with their process groups, and
-keeps the instances; a branch whose agent had already finished stays
+closed terminal stops every agent and check, with their process groups (all
+branches at once, each stop bounded to 15 s), and keeps the instances; a branch whose agent had already finished stays
 `exited` and can be staged by `iso fanout review`. While the run is in
 progress, `review`, `apply`, `cleanup` and `iso run-cleanup` refuse the
 session; `status` and `logs` work.
@@ -632,10 +636,10 @@ iso fanout cleanup <SESSION> [--keep K]
 |------------|-------------|
 | `list` | Sessions, newest first, with each branch's state |
 | `status` | Branch states (`pending`, `booting`, `running`, `exited(code)`, `checked(code)`, `staged(id)`, `applied(id)`, `failed(reason)`, `destroyed`, `kept`); a failure keeps its reason: `admission`, `boot`, `bootstrap`, `agent`, `stage`, `interrupted` or `apply` (an apply that failed after writing). `--json` emits `{"schema_version":1,"kind":"fanout_status","session":{...}}` |
-| `logs` | A branch's captured agent output, then its check output. `--follow` prints each as it grows and stops when that branch's agent and check have finished |
-| `review` | Stages every branch not yet staged whose instance is running, then prints one row per branch: state, agent and check exit codes, files added, modified and type-changed, text line counts, and whether the stage holds execution-sensitive entries. `--stat` adds each branch's change list; `--branch K` adds that branch's full text diffs |
-| `apply` | Applies branch K's stage through the same installer as `iso pull --apply --stage-id`: the same workspace policy, approval prompt and `--approve-sensitive` rules. The stage id must be the one review showed. A session applies one branch: the branch is recorded before anything is written, so after an apply that failed partway no other branch can be applied (a refusal that wrote nothing, such as a missing `--approve-sensitive`, can be retried) |
-| `cleanup` | Discards unapplied stages and destroys every branch instance through its run session's identity checks. `--keep K` keeps branch K as an ordinary named instance for manual follow-up; later cleanups leave it alone. The session record and logs are removed once every branch is destroyed or kept |
+| `logs` | A branch's captured agent output, then its check output. `--follow` prints each as it grows and stops when that branch's agent and check have finished, or when the run that owned it is no longer running |
+| `review` | Stages every branch not yet staged whose instance is running, then prints one row per branch: state, agent and check exit codes, files added, modified and type-changed, text line counts (a trailing `+`, as in `+12/-3+`, marks a lower bound: some changed file was binary, too large or not counted), and whether the stage holds execution-sensitive entries. `--stat` adds each branch's change list; `--branch K` adds that branch's full text diffs |
+| `apply` | Applies branch K's stage through the same installer as `iso pull --apply --stage-id`: the same workspace policy, approval prompt and `--approve-sensitive` rules. The stage id must be the one review showed. A session applies one branch: the branch is recorded before anything is written, so after an apply that failed partway no other branch can be applied (a refusal or failure that began no apply attempt, such as a missing `--approve-sensitive`, a declined confirmation or a lock error, can be retried) |
+| `cleanup` | Destroys every branch instance through its run session's identity checks, discarding a branch's unapplied stage only once its instance passed them. `--keep K` keeps branch K as an ordinary instance used by name (project affinity never picks it, so `iso up` and `iso run` in the project are unaffected); later cleanups leave it alone. The session record and logs are removed once every branch is destroyed or kept |
 
 ### `agent list`
 

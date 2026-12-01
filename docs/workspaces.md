@@ -129,9 +129,10 @@ push from the same directory:
 1. A regular file is a *candidate* to skip only when the host record says the
    last push sent it with the same mode, size and hash.
 2. The guest runs `sha256sum` over the candidates' names (sent on stdin),
-   hashing only names that are regular files, not links, with the executable
-   bit the host expects; a FIFO, a device, a link or a `chmod` is never read
-   and is sent again. The answer is untrusted: a line counts only if it is
+   hashing only names that are regular files, not links, under no linked
+   directory, with the executable bit the host expects; a FIFO, a device, a
+   link, a directory swapped for a link or a `chmod` is never read and is
+   sent again. The answer is untrusted: a line counts only if it is
    well formed and names a candidate, and a name answered twice with
    different hashes counts as unanswered. The guest gets 30 s plus time to
    hash the candidates at 64 MiB/s; after that everything is sent.

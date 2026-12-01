@@ -99,22 +99,36 @@ package struct StageReview {
   }
 
   package func textDiffs(markOmitted: Bool, stale: inout Bool) -> [String] {
-    var counts = (added: 0, removed: 0)
+    var counts = LineCounts()
     return render(markOmitted: markOmitted, stale: &stale, counts: &counts)
   }
 
-  /// Added and removed lines across the text diffs, counted from the hunks
-  /// themselves (a content line starting `++` is still one added line).
-  package func lineCounts() -> (added: Int, removed: Int) {
+  /// Added and removed lines across the text diffs, counted from the edit
+  /// scripts, so neither a truncated diff nor a content line starting `++`
+  /// changes them.
+  package func lineCounts() -> LineCounts {
     var stale = false
-    var counts = (added: 0, removed: 0)
+    var counts = LineCounts()
     _ = render(markOmitted: false, stale: &stale, counts: &counts)
     return counts
   }
 
-  func render(
-    markOmitted: Bool, stale: inout Bool, counts: inout (added: Int, removed: Int)
-  ) -> [String] {
+  package struct LineCounts: Sendable, Equatable {
+    package var added = 0
+    package var removed = 0
+    /// False when a changed file was not counted (binary, not UTF-8, too
+    /// large, too many lines, or changed while read): the counts are then
+    /// a lower bound.
+    package var complete = true
+
+    package init(added: Int = 0, removed: Int = 0, complete: Bool = true) {
+      self.added = added
+      self.removed = removed
+      self.complete = complete
+    }
+  }
+
+  func render(markOmitted: Bool, stale: inout Bool, counts: inout LineCounts) -> [String] {
     var lines: [String] = []
     let destinationView: StageDestinationView? =
       (try? ReturnDestination(path: manifest.destination, binding: manifest.binding).open())
@@ -127,6 +141,8 @@ package struct StageReview {
     if destinationView == nil || stageRoot < 0 { stale = true }
     for change in manifest.changes {
       guard case .file(let newSize, let newDigest, _) = change.new else { continue }
+      var counted = false
+      defer { if !counted { counts.complete = false } }
       let shown = neutralizeControls(change.path)
       let omitted =
         "(diff omitted for \(shown): binary, not UTF-8, or larger than \(Self.textLimit >> 10) KiB)"
@@ -173,11 +189,11 @@ package struct StageReview {
       }
       lines.append("--- a/\(shown)")
       lines.append("+++ b/\(shown)")
-      let hunks = Self.hunks(old: old, new: new)
-      let counted = Self.lineCounts(of: hunks)
-      counts.added += counted.added
-      counts.removed += counted.removed
-      lines += hunks
+      let diff = Self.diff(old: old, new: new)
+      counts.added += diff.added
+      counts.removed += diff.removed
+      counted = diff.complete
+      lines += diff.hunks
     }
     if stale {
       lines.append(
@@ -227,18 +243,26 @@ package struct StageReview {
     case added(String)
   }
 
-  /// Myers edit script (`CollectionDifference`) rendered as hunks with three
-  /// lines of context, capped at `lineLimit` output lines per file.
-  /// Added and removed lines of `hunks` output, whose every content line
-  /// carries one marker character.
-  static func lineCounts(of hunks: [String]) -> (added: Int, removed: Int) {
-    (hunks.count { $0.hasPrefix("+") }, hunks.count { $0.hasPrefix("-") })
+  /// One file's hunks and the lines its edit script adds and removes.
+  struct Diff {
+    var hunks: [String]
+    var added = 0
+    var removed = 0
+    /// False when the diff was skipped and nothing was counted.
+    var complete = true
   }
 
   static func hunks(old: [String], new: [String], context: Int = 3) -> [String] {
+    diff(old: old, new: new, context: context).hunks
+  }
+
+  /// Myers edit script (`CollectionDifference`) rendered as hunks with three
+  /// lines of context, capped at `lineLimit` output lines per file; the
+  /// counts cover the whole script.
+  static func diff(old: [String], new: [String], context: Int = 3) -> Diff {
     // Myers is O((N+M)·D): bound the work a guest-authored file can cause.
     guard old.count + new.count <= maxDiffLines else {
-      return ["(diff skipped: more than \(maxDiffLines) lines)"]
+      return Diff(hunks: ["(diff skipped: more than \(maxDiffLines) lines)"], complete: false)
     }
     // Compared as bytes: `String` equality is canonical equivalence, which
     // would show `;` replaced by U+037E (or NFC by NFD) as unchanged.
@@ -268,7 +292,11 @@ package struct StageReview {
       }
     }
     let changed = script.indices.filter { if case .same = script[$0].line { false } else { true } }
-    guard !changed.isEmpty else { return [] }
+    var result = Diff(hunks: [])
+    for index in changed {
+      if case .added = script[index].line { result.added += 1 } else { result.removed += 1 }
+    }
+    guard !changed.isEmpty else { return result }
     var output: [String] = []
     var start = changed[0]
     var index = 0
@@ -297,7 +325,8 @@ package struct StageReview {
       let omitted = output.count - lineLimit
       output = Array(output.prefix(lineLimit)) + ["... \(omitted) more diff lines"]
     }
-    return output
+    result.hunks = output
+    return result
   }
 
   static func signedBytes(_ delta: Int64) -> String {

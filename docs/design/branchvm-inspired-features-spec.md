@@ -155,27 +155,39 @@ another failure, and `kept` records a branch `cleanup --keep` handed over.
 
 - **Partial failure:** a branch failing never stops the others.
 - **SIGINT, SIGTERM or SIGHUP:** agents and checks are stopped (ssh killed,
-  then the recorded guest process group); instances are kept, and the
+  then the recorded guest process group, every branch at once with one
+  15 s-bounded ssh each; a pid file that is not a regular file is never
+  read); instances are kept, and the
   session id and `iso fanout cleanup` are printed. A boot a signal cut short
   is recorded `interrupted`; a branch whose agent had finished stays
   `exited` for review.
+- **Lost transport:** ssh's own failure status (255) is never recorded as
+  an agent exit: the branch is `failed(agent)`, its guest command is
+  stopped, and it is not staged.
 - **Running session:** the `iso run --fanout` process holds a `flock` on
   `<SESSION>.active` for its life. Review, apply, cleanup and
   `iso run-cleanup` (by fan-out id, or by a branch's own run-session id)
   refuse the session while it is held, so they never race the run's
-  record writes or destroy a running branch.
+  record writes or destroy a running branch. `logs --follow` stops once it
+  is released. Only running sessions' records are read for this check, so
+  one unreadable record never blocks `run-cleanup` of another session.
 - **`apply`:** the branch must be `staged(id)` with the exact id given; it
   calls `WorkspaceTransfer.applyStage`, the installer behind
   `iso pull --apply --stage-id`, under a per-session lock.
   `appliedBranch` is recorded before the installer writes anything and is
-  cleared only by a refusal that wrote nothing (`ReturnError`), so a second
-  branch is never applied over a partial first; a failure after writing
-  leaves the branch `failed(apply)`.
-- **`cleanup`:** discards non-applied stages and destroys each branch through
-  `RunSessionStore.reconcile` and the shared `RunSessionStore.destroy`,
-  recording `cleanup.observed` linked by the branch's session. `--keep K`
-  removes branch K's disposable marker, marks its sandbox record reusable
-  and records it `kept`, which later cleanups skip. The record and logs go
+  cleared only when the failure began no apply attempt (no
+  `ApplyAttemptRecord`, which the installer creates before its first
+  write): a policy refusal, a declined confirmation, a lock or preflight
+  error. A second branch is never applied over a partial first; a failure
+  after the attempt began leaves the branch `failed(apply)`.
+- **`cleanup`:** destroys each branch through `RunSessionStore.reconcile`
+  and the shared `RunSessionStore.destroy`, recording `cleanup.observed`
+  linked by the branch's session. A non-applied stage is discarded only
+  after a dry-run reconcile passed every identity check. `--keep K`
+  removes branch K's disposable marker, marks its sandbox record `kept` (an
+  ordinary instance used by name that project affinity never adopts, since
+  it shares the project directory) and records the branch `kept`, which
+  later cleanups skip. The record and logs go
   once every branch is destroyed or kept. Cleanup decides on the typed
   `RunSessionStore.LeaveReason`, never on message text.
 - **`iso run-cleanup --session <fan-out id>`:** stops leftover agents and
@@ -191,7 +203,11 @@ and the data volume's free space, minus live leases (a lease counts only
 while another process holds its `flock`, as iso-ci reads them) and minus
 `run.fanout.reserve` (default 4096 MiB, 2 vCPUs, 20 GiB). Subtraction
 saturates at zero. Any shortfall refuses the whole run with the numbers and
-the largest N that fits; there is no partial admission. BranchVM's
+the largest N that fits; there is no partial admission. A host-wide
+`<stateRoot>/fanout/admission.lock` is held from the capacity check until
+every admitted branch has booted and holds its lease, so concurrent
+fan-outs are admitted one at a time. The shared input snapshot is removed
+once every branch has its copy. BranchVM's
 20 × 1 GiB clones on a 6 GiB host is a unit test case (refused, largest
 fit 6).
 
@@ -200,7 +216,9 @@ fit 6).
 `iso fanout review` stages branches not yet staged whose instance is running,
 then prints per branch: state, agent and check exit codes, files added,
 modified and type-changed (stages never delete), text line counts (counted
-from the diff hunks, after the session lock is released), and
+from each file's whole edit script, after the session lock is released;
+a trailing `+` marks a lower bound when some changed file was binary, too
+large or otherwise not counted), and
 whether the stage withholds execution-sensitive entries. Every one of those
 values comes from the guest: the header and a `*` on each column say so.
 Selection and apply stay human actions, guarded by the staged-pull policy.
@@ -253,7 +271,12 @@ proxy, used as a message board and as an SSRF pivot.
   `push-skip-needs-guest-hash`, `push-first-is-full`,
   `push-hash-regular-files-only`. Review fixes:
   `fanout-running-refuses-mutation`,
-  `fanout-branches-skip-configured-forwards`, `fanout-stop-numeric-pid`.
+  `fanout-branches-skip-configured-forwards`, `fanout-stop-numeric-pid`,
+  `fanout-apply-refusal-returns-apply`, `fanout-stop-regular-pid-file`,
+  `fanout-ssh-failure-not-exit`, `fanout-unrelated-record-blocks`,
+  `fanout-kept-branch-affinity`, `fanout-follow-dead-run`,
+  `fanout-admission-serialized`, `fanout-cleanup-proves-identity`,
+  `push-hash-no-linked-parent`.
 
 ## 6. B3 — Incremental push (implemented after the gate)
 
@@ -294,9 +317,10 @@ candidates and are not implemented.
   manifest exceeds the 1 MiB control-file bound.
 - Only regular files the record says were sent with the same mode, size and
   hash are candidates; their names go to the guest on stdin, which hashes
-  only those that are regular files, not links, with the expected
-  executable bit, so a FIFO cannot stall it and a guest `chmod` or link swap
-  is undone. The guest gets 30 s plus 64 MiB/s of the candidates' bytes.
+  only those that are regular files, not links, under no linked directory,
+  with the expected executable bit, so a FIFO cannot stall it and a guest
+  `chmod`, link swap or directory replaced by a link is undone (the extract
+  replaces the link, so every file under it must be in that send). The guest gets 30 s plus 64 MiB/s of the candidates' bytes.
   Lines count only when well formed and naming a candidate; conflicting
   answers count as none. Names `sha256sum` would escape are never
   candidates.

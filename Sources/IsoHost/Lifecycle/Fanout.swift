@@ -142,9 +142,7 @@ extension FanoutBranchState: Codable {
 
   static func stage(_ values: KeyedDecodingContainer<CodingKeys>) throws -> String {
     let id = try values.decode(String.self, forKey: .stageID)
-    guard (1...64).contains(id.utf8.count),
-      id.unicodeScalars.allSatisfy({ ("0"..."9").contains($0) || ("a"..."f").contains($0) })
-    else {
+    guard StageLocation.validID(id) else {
       throw DecodingError.dataCorruptedError(
         forKey: .stageID, in: values, debugDescription: "malformed stage id")
     }
@@ -294,18 +292,14 @@ package enum FanoutStore {
     directory(config) + "/\(id.rawValue).active"
   }
 
-  /// Takes the running-session lock. The descriptor must stay open while
-  /// the session runs.
-  package static func holdActive(_ config: IsoConfig, _ id: FanoutSessionID) throws -> Int32 {
+  /// Takes the running-session lock, held until released or this process
+  /// exits.
+  package static func holdActive(_ config: IsoConfig, _ id: FanoutSessionID) throws -> FileLock {
     try StateStore.ensurePrivateDirectory(directory(config))
-    let path = activePath(config, id)
-    let fd = open(path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
-    guard fd >= 0 else { throw HostError.posix("Failed to create", path) }
-    guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
-      close(fd)
+    guard let lock = try FileLock.attempt(path: activePath(config, id)) else {
       throw HostError("fan-out session \(id) is already running")
     }
-    return fd
+    return lock
   }
 
   /// Whether a live `iso run --fanout` process still holds the session.
@@ -329,12 +323,27 @@ package enum FanoutStore {
   }
 
   /// The running fan-out session that owns `runSession` as a branch, if any.
+  /// Only running sessions' records are read, so an unrelated unreadable
+  /// record never blocks the caller; a running one that cannot be read does.
   package static func activeSession(_ config: IsoConfig, owning runSession: RunSessionID) throws
     -> FanoutSessionID?
   {
-    try list(config).first { record in
-      record.branches.contains { $0.runSession == runSession } && isActive(config, record.sessionID)
-    }?.sessionID
+    for id in ids(config) where isActive(config, id) {
+      guard let record = try load(config, id) else { continue }
+      if record.branches.contains(where: { $0.runSession == runSession }) { return id }
+    }
+    return nil
+  }
+
+  /// Serializes fan-out admission across this host's runs, from the
+  /// capacity check until the admitted branches have booted. `waiting` is
+  /// called once if another run holds it.
+  package static func lockAdmission(_ config: IsoConfig, waiting: () -> Void) throws -> FileLock {
+    try StateStore.ensurePrivateDirectory(directory(config))
+    let path = directory(config) + "/admission.lock"
+    if let lock = try FileLock.attempt(path: path) { return lock }
+    waiting()
+    return try FileLock(path: path)
   }
 
   /// Serializes review, apply, cleanup and reconcile of one session.
@@ -347,6 +356,19 @@ package enum FanoutStore {
     _ config: IsoConfig, _ id: FanoutSessionID, _ branch: FanoutBranchIndex
   ) -> String {
     sessionDirectory(config, id) + "/b\(branch.value)-done"
+  }
+
+  /// Whether nothing more will be written to a branch's logs: its done
+  /// marker exists, its record left the running states, or no live process
+  /// holds the session (a run that crashed writes nothing more).
+  package static func branchFinished(
+    _ config: IsoConfig, _ id: FanoutSessionID, _ branch: FanoutBranchIndex
+  ) -> Bool {
+    if FileManager.default.fileExists(atPath: donePath(config, id, branch)) { return true }
+    switch (try? require(config, id).branch(branch))?.state {
+    case .pending?, .booting?, .running?: return !isActive(config, id)
+    default: return true
+    }
   }
 
   package static func save(_ record: FanoutSessionRecord, config: IsoConfig) throws {
@@ -380,19 +402,28 @@ package enum FanoutStore {
     return record
   }
 
-  package static func list(_ config: IsoConfig) throws -> [FanoutSessionRecord] {
-    let names: [String]
-    do { names = try FileManager.default.contentsOfDirectory(atPath: directory(config)) } catch {
-      return []
-    }
+  /// Every readable record, newest first. A record that cannot be read is
+  /// passed to `unreadable` and skipped, so it never hides the others.
+  package static func list(
+    _ config: IsoConfig, unreadable: (FanoutSessionID, any Error) -> Void = { _, _ in }
+  ) -> [FanoutSessionRecord] {
     var records: [FanoutSessionRecord] = []
-    for name in names.sorted() where name.hasSuffix(".json") {
-      guard let id = try? FanoutSessionID(String(name.dropLast(5))),
-        let record = try load(config, id)
-      else { continue }
-      records.append(record)
+    for id in ids(config) {
+      do {
+        if let record = try load(config, id) { records.append(record) }
+      } catch {
+        unreadable(id, error)
+      }
     }
     return records.sorted { $0.createdAt > $1.createdAt }
+  }
+
+  /// The session ids with a record file, in name order.
+  static func ids(_ config: IsoConfig) -> [FanoutSessionID] {
+    let names = (try? FileManager.default.contentsOfDirectory(atPath: directory(config))) ?? []
+    return names.sorted().compactMap { name in
+      name.hasSuffix(".json") ? try? FanoutSessionID(String(name.dropLast(5))) : nil
+    }
   }
 
   /// Removes the record and its session directory once no branch remains.

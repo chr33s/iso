@@ -38,7 +38,9 @@ struct FanoutList: ParsableCommand {
   func run() throws {
     try IsoCLI.run {
       let context = try CommandContext.load(global, intent: .preview)
-      let records = try FanoutStore.list(context.config)
+      let records = FanoutStore.list(context.config) { id, error in
+        context.output.error("fan-out session \(id): unreadable record: \(error)")
+      }
       if records.isEmpty { context.output.error("No fan-out sessions.") }
       for record in records {
         let states = record.branches.map { "b\($0.index)=\($0.state.label)" }
@@ -128,17 +130,7 @@ struct FanoutLogs: ParsableCommand {
       defer { shutdown.restore() }
       var follower = LogFollower(agent: agent, check: check)
       while !Shutdown.isRequested {
-        // This branch is done once its marker exists, or the session left
-        // it in a state where nothing more is written.
-        let done =
-          FileManager.default.fileExists(
-            atPath: FanoutStore.donePath(context.config, session, branch))
-          || {
-            switch (try? FanoutStore.require(context.config, session).branch(branch))?.state {
-            case .pending?, .booting?, .running?: false
-            default: true
-            }
-          }()
+        let done = FanoutStore.branchFinished(context.config, session, branch)
         follower.poll(final: done).forEach(context.output.out)
         if done { return }
         usleep(500_000)

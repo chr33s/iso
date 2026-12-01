@@ -89,7 +89,7 @@ package struct PushManifest: Sendable, Equatable, Codable {
   }
 
   package static func remove(_ instance: Instance) {
-    unlink(path(instance))
+    try? StateStore.removeIfPresent(path(instance))
   }
 }
 
@@ -134,12 +134,13 @@ package enum IncrementalPush {
 
   /// `sha256sum`, from the guest workspace, over the stdin records
   /// (`x:NAME` or `-:NAME`, NUL-separated) that name a regular file, not a
-  /// link, whose executable bit is the one the record expects. Anything
-  /// else (a FIFO, a device or a link the guest put there, a changed mode)
-  /// is never read and so is sent again.
+  /// link, under no linked directory, whose executable bit is the one the
+  /// record expects. Anything else (a FIFO, a device or a link the guest
+  /// put there, a directory swapped for a link, a changed mode) is never
+  /// read and so is sent again.
   package static func guestHashCommand(_ guest: GuestPath) -> RemoteCommand {
     RemoteCommand().literal("cd ").arg(guest.rawValue).literal(
-      #" && { xargs -0 sh -c 'for r; do f=${r#??}; case "$r" in x:*) [ -x "$f" ] || continue ;; *) [ -x "$f" ] && continue ;; esac; [ -f "$f" ] && [ ! -L "$f" ] && printf "%s\0" "$f"; done' sh | xargs -0 sha256sum --; } 2>/dev/null; true"#
+      #" && { xargs -0 sh -c 'for r; do f=${r#??}; case "$r" in x:*) [ -x "$f" ] || continue ;; *) [ -x "$f" ] && continue ;; esac; [ -f "$f" ] && [ ! -L "$f" ] || continue; p=$f; ok=1; while case "$p" in */*) true ;; *) false ;; esac; do p=${p%/*}; if [ -L "$p" ]; then ok=; break; fi; done; [ -n "$ok" ] || continue; printf "%s\0" "$f"; done' sh | xargs -0 sha256sum --; } 2>/dev/null; true"#
     )
   }
 

@@ -393,6 +393,25 @@ private let sidecarJSON = """
   #expect(try StateSchema.decodeSidecar(encoded, path: "sidecar") == disposable)
 }
 
+/// A kept fan-out branch shares its project directory with the project's
+/// own instance, so project affinity must never adopt it.
+@Test func aKeptFanoutBranchIsNeverAProjectAffinityCandidate() throws {
+  let root = try scratchDirectory("kept-affinity")
+  defer { removeScratch(root) }
+  let instance = try testInstance(root + "/b1")
+  let reusable = try StateSchema.decodeSidecar(Array(sidecarJSON.utf8), path: "sidecar")
+  try reusable.save(instance)
+  #expect(InstanceAffinity.eligibility(instance) == .eligible)
+  let kept = reusable.markingDisposable().markingKept()
+  #expect(!kept.isDisposableRun)
+  try kept.save(instance)
+  #expect(try MachineSidecar.loadIfPresent(instance) == kept)
+  #expect(InstanceAffinity.eligibility(instance) == .kept)
+  #expect(
+    !ProjectLifecycle.affinityCandidate(
+      instance, diagnostics: Diagnostics(verbosity: 0, sink: { _ in })))
+}
+
 /// Destroy removes the instance directory while holding the lock inside it:
 /// a later lock or grant write must not recreate the directory, and a waiter
 /// must not end up holding the unlinked lock.

@@ -284,8 +284,7 @@ package struct StageLocation: Sendable {
   /// Stage IDs are generated lowercase hex; anything else never names a
   /// path.
   static func validID(_ id: String) -> Bool {
-    id.utf8.count == idLength
-      && id.utf8.allSatisfy { (0x30...0x39).contains($0) || (0x61...0x66).contains($0) }
+    isLowercaseHex(id, length: idLength)
   }
 
   struct Selected: Codable, Equatable {

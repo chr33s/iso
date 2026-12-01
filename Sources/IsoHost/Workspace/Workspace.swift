@@ -832,6 +832,17 @@ package struct WorkspaceTransfer: Sendable {
     }
   }
 
+  /// Whether an apply of `stageID` in `instance` may have written: its
+  /// attempt record, created before the first write, exists or cannot be
+  /// read. A failure without one wrote nothing.
+  package static func applyMayHaveWritten(_ instance: Instance, stageID: String) -> Bool {
+    do {
+      return try ApplyAttemptRecord.load(StageLocation(instance), stageID: stageID) != nil
+    } catch {
+      return true
+    }
+  }
+
   private func applySelected(
     _ instance: Instance, _ request: ApplyRequest, configuredPolicy: CompiledPolicy?,
     confirm: StageConfirmation?
