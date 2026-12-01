@@ -17,7 +17,6 @@ const design = [
     "iso-policy",
     "iso-audit",
     "issue-411-injecting-proxy",
-    "proxy-jail-graceful-degradation",
     "sandboxy-inspired-features-spec",
     "editor-providers-spec",
     "editor-hardening",
