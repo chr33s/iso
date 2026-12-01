@@ -21,7 +21,7 @@
   "devDependencies": {
     "blume": "2.2.7",
     "github-slugger": "2.0.0",
-    "wrangler": "4.166.0"
+    "wrangler": "4.167.0"
   },
   "overrides": {
     "@vercel/routing-utils": {
