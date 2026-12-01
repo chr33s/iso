@@ -567,41 +567,128 @@ func companionProfilesAreNarrow(binary: String, profile: String) throws {
   #expect(!ProxyLauncher.isRecorded(getpid(), pidPath: "/nonexistent/proxy.pid", expect: .proxy))
 }
 
-/// A stale tunnel PID file can name an unrelated `ssh` (the user's own
-/// session after a reboot): without the tunnel's recorded identity it is not
-/// signalled.
-@Test func aStaleTunnelPIDNamingAnotherSSHIsNotSignalled() throws {
-  let guest = try FakeGuest()
-  defer { guest.remove() }
-  let bin = guest.root + "/other"
-  try FileManager.default.createDirectory(atPath: bin, withIntermediateDirectories: true)
-  try runnableSleep(at: bin + "/ssh")
-  let child = Process()
-  child.executableURL = URL(fileURLWithPath: bin + "/ssh")
-  child.arguments = ["30"]
-  try child.run()
-  defer {
-    child.terminate()
+/// Each of these launches an ad hoc re-signed `/bin/sleep` copy. Concurrent
+/// launches of such copies have coincided with syspolicyd crashes on macOS
+/// 27.2.1, which stall every new process launch until syspolicyd restarts.
+@Suite(.serialized) struct AdHocSignedLaunchTests {
+  /// A stale tunnel PID file can name an unrelated `ssh` (the user's own
+  /// session after a reboot): without the tunnel's recorded identity it is not
+  /// signalled.
+  @Test func aStaleTunnelPIDNamingAnotherSSHIsNotSignalled() throws {
+    let guest = try FakeGuest()
+    defer { guest.remove() }
+    let bin = guest.root + "/other"
+    try FileManager.default.createDirectory(atPath: bin, withIntermediateDirectories: true)
+    try runnableSleep(at: bin + "/ssh")
+    let child = Process()
+    child.executableURL = URL(fileURLWithPath: bin + "/ssh")
+    child.arguments = ["30"]
+    try child.run()
+    defer {
+      child.terminate()
+      child.waitUntilExit()
+    }
+    let instance = try testInstance(guest.root + "/instance", index: 15)
+    let launcher = guest.proxies()
+    let pid = child.processIdentifier
+    for name in ["anthropic", "model-8000"] {
+      try writeFile(ProxyLauncher.forwardPIDPath(instance, name), String(pid))
+    }
+    #expect(ProxyLauncher.RecordedProcess.isSSH(ProxyLauncher.commandLine(pid) ?? ""))
+    #expect(launcher.modelTunnelPID(instance, port: 8000) == nil)
+    launcher.stopModelTunnel(instance, port: 8000)
+    launcher.stopTunnel(instance, "anthropic", label: "proxy tunnel")
+    // An identity for another master (its control path) does not cover it either.
+    try writeFile(ProxyLauncher.forwardPIDPath(instance, "openai"), String(pid))
+    try TunnelIdentity(pid: pid, controlPath: "/tmp/elsewhere/ssh.sock", address: "30")
+      .save(instance, name: "openai")
+    launcher.stopTunnel(instance, "openai", label: "proxy tunnel")
+    usleep(200_000)
+    #expect(child.isRunning)
+    #expect(
+      !FileManager.default.fileExists(atPath: ProxyLauncher.forwardPIDPath(instance, "openai")))
+  }
+
+  /// A companion started from an image that `iso update` later replaces, or
+  /// that is then removed, is still the recorded process; a reused PID is not.
+  @Test func aRecordedCompanionOutlivesItsImageBeingReplacedOrRemoved() throws {
+    let root = try scratchDirectory("identity")
+    defer { try? FileManager.default.removeItem(atPath: root) }
+    let image = root + "/iso-proxy"
+    try runnableSleep(at: image)
+    let child = Process()
+    child.executableURL = URL(fileURLWithPath: image)
+    child.arguments = ["30"]
+    try child.run()
+    defer {
+      child.terminate()
+      child.waitUntilExit()
+    }
+    let pid = child.processIdentifier
+    let identity = try #require(ProcessIdentity.observe(pid))
+    #expect(identity.executable == image)
+    // An update renames a new binary over the path; the kernel still reports it.
+    try FileManager.default.copyItem(atPath: "/bin/sleep", toPath: root + "/staged")
+    #expect(rename(root + "/staged", image) == 0)
+    #expect(child.isRunning)
+    #expect(identity.isAlive)
+    // Once the path is gone the kernel reports none; the start time still matches.
+    #expect(unlink(image) == 0)
+    #expect(ProcessIdentity.executablePath(pid) == nil)
+    #expect(child.isRunning)
+    #expect(identity.isAlive)
+    let start = (seconds: identity.startSeconds, microseconds: identity.startMicroseconds)
+    #expect(!identity.matches(start: start, executable: "/usr/bin/other"))
+    #expect(!identity.matches(start: (start.seconds &- 1, start.microseconds), executable: nil))
+    let reused = ProcessIdentity(
+      pid: pid, startSeconds: identity.startSeconds &- 1,
+      startMicroseconds: identity.startMicroseconds, executable: identity.executable)
+    #expect(!reused.isAlive)
+  }
+
+  /// Stopping a record written by an older iso compares the running image with
+  /// the companion's path without checking its signature, so a companion that
+  /// would fail verification (mid-upgrade) is still stopped. A tunnel's stop
+  /// leaves `TunnelIdentity`'s file to `stopTunnel`.
+  @Test func legacyRecordsAreStoppedWithoutVerifyingTheCompanion() throws {
+    let guest = try FakeGuest()
+    defer { guest.remove() }
+    let app = guest.root + "/legacy"
+    try FileManager.default.createDirectory(atPath: app, withIntermediateDirectories: true)
+    try writeFile(app + "/iso", "", mode: 0o755)
+    try runnableSleep(at: app + "/iso-proxy")
+    let verified = Mutex(0)
+    let launcher = ProxyLauncher(
+      environment: [:], resolver: CredentialResolver(environment: [:]),
+      diagnostics: guest.sink.diagnostics, isoExecutable: app + "/iso",
+      sandboxExec: guest.root + "/bin/sandbox-exec", controlRoot: guest.root,
+      verifyCompanion: { _ in
+        verified.withLock { $0 += 1 }
+        throw HostError("refused")
+      })
+    let child = Process()
+    child.executableURL = URL(fileURLWithPath: app + "/iso-proxy")
+    child.arguments = ["30"]
+    try child.run()
+    let instance = try testInstance(guest.root + "/instance", index: 14)
+    try FileManager.default.createDirectory(
+      atPath: instance.directory, withIntermediateDirectories: true)
+    let pidPath = ProxyLauncher.pidPath(instance, "openai")
+    try writeFile(pidPath, String(child.processIdentifier))
+    #expect(child.isRunning)
+    launcher.killPIDFile(pidPath, label: "proxy", expect: .proxy)
     child.waitUntilExit()
+    #expect(child.terminationReason == .uncaughtSignal && child.terminationStatus == SIGTERM)
+    #expect(verified.withLock { $0 } == 0)
+    #expect(!FileManager.default.fileExists(atPath: pidPath))
+
+    let forward = ProxyLauncher.forwardPIDPath(instance, "openai")
+    try writeFile(forward, "999999")
+    try writeFile(TunnelIdentity.path(instance, "openai"), "{}")
+    launcher.killPIDFile(forward, label: "proxy tunnel", expect: .ssh)
+    #expect(!FileManager.default.fileExists(atPath: forward))
+    #expect(FileManager.default.fileExists(atPath: TunnelIdentity.path(instance, "openai")))
   }
-  let instance = try testInstance(guest.root + "/instance", index: 15)
-  let launcher = guest.proxies()
-  let pid = child.processIdentifier
-  for name in ["anthropic", "model-8000"] {
-    try writeFile(ProxyLauncher.forwardPIDPath(instance, name), String(pid))
-  }
-  #expect(ProxyLauncher.RecordedProcess.isSSH(ProxyLauncher.commandLine(pid) ?? ""))
-  #expect(launcher.modelTunnelPID(instance, port: 8000) == nil)
-  launcher.stopModelTunnel(instance, port: 8000)
-  launcher.stopTunnel(instance, "anthropic", label: "proxy tunnel")
-  // An identity for another master (its control path) does not cover it either.
-  try writeFile(ProxyLauncher.forwardPIDPath(instance, "openai"), String(pid))
-  try TunnelIdentity(pid: pid, controlPath: "/tmp/elsewhere/ssh.sock", address: "30")
-    .save(instance, name: "openai")
-  launcher.stopTunnel(instance, "openai", label: "proxy tunnel")
-  usleep(200_000)
-  #expect(child.isRunning)
-  #expect(!FileManager.default.fileExists(atPath: ProxyLauncher.forwardPIDPath(instance, "openai")))
 }
 
 /// A process whose arguments merely name iso-proxy or iso-egress is not a
@@ -679,87 +766,6 @@ private func runnableSleep(at path: String) throws {
       executable: "/usr/bin/codesign", arguments: ["-f", "-s", "-", path], environment: [:],
       deadline: .seconds(30)))
   try #require(signed.termination.succeeded)
-}
-
-/// A companion started from an image that `iso update` later replaces, or
-/// that is then removed, is still the recorded process; a reused PID is not.
-@Test func aRecordedCompanionOutlivesItsImageBeingReplacedOrRemoved() throws {
-  let root = try scratchDirectory("identity")
-  defer { try? FileManager.default.removeItem(atPath: root) }
-  let image = root + "/iso-proxy"
-  try runnableSleep(at: image)
-  let child = Process()
-  child.executableURL = URL(fileURLWithPath: image)
-  child.arguments = ["30"]
-  try child.run()
-  defer {
-    child.terminate()
-    child.waitUntilExit()
-  }
-  let pid = child.processIdentifier
-  let identity = try #require(ProcessIdentity.observe(pid))
-  #expect(identity.executable == image)
-  // An update renames a new binary over the path; the kernel still reports it.
-  try FileManager.default.copyItem(atPath: "/bin/sleep", toPath: root + "/staged")
-  #expect(rename(root + "/staged", image) == 0)
-  #expect(child.isRunning)
-  #expect(identity.isAlive)
-  // Once the path is gone the kernel reports none; the start time still matches.
-  #expect(unlink(image) == 0)
-  #expect(ProcessIdentity.executablePath(pid) == nil)
-  #expect(child.isRunning)
-  #expect(identity.isAlive)
-  let start = (seconds: identity.startSeconds, microseconds: identity.startMicroseconds)
-  #expect(!identity.matches(start: start, executable: "/usr/bin/other"))
-  #expect(!identity.matches(start: (start.seconds &- 1, start.microseconds), executable: nil))
-  let reused = ProcessIdentity(
-    pid: pid, startSeconds: identity.startSeconds &- 1,
-    startMicroseconds: identity.startMicroseconds, executable: identity.executable)
-  #expect(!reused.isAlive)
-}
-
-/// Stopping a record written by an older iso compares the running image with
-/// the companion's path without checking its signature, so a companion that
-/// would fail verification (mid-upgrade) is still stopped. A tunnel's stop
-/// leaves `TunnelIdentity`'s file to `stopTunnel`.
-@Test func legacyRecordsAreStoppedWithoutVerifyingTheCompanion() throws {
-  let guest = try FakeGuest()
-  defer { guest.remove() }
-  let app = guest.root + "/legacy"
-  try FileManager.default.createDirectory(atPath: app, withIntermediateDirectories: true)
-  try writeFile(app + "/iso", "", mode: 0o755)
-  try runnableSleep(at: app + "/iso-proxy")
-  let verified = Mutex(0)
-  let launcher = ProxyLauncher(
-    environment: [:], resolver: CredentialResolver(environment: [:]),
-    diagnostics: guest.sink.diagnostics, isoExecutable: app + "/iso",
-    sandboxExec: guest.root + "/bin/sandbox-exec", controlRoot: guest.root,
-    verifyCompanion: { _ in
-      verified.withLock { $0 += 1 }
-      throw HostError("refused")
-    })
-  let child = Process()
-  child.executableURL = URL(fileURLWithPath: app + "/iso-proxy")
-  child.arguments = ["30"]
-  try child.run()
-  let instance = try testInstance(guest.root + "/instance", index: 14)
-  try FileManager.default.createDirectory(
-    atPath: instance.directory, withIntermediateDirectories: true)
-  let pidPath = ProxyLauncher.pidPath(instance, "openai")
-  try writeFile(pidPath, String(child.processIdentifier))
-  #expect(child.isRunning)
-  launcher.killPIDFile(pidPath, label: "proxy", expect: .proxy)
-  child.waitUntilExit()
-  #expect(child.terminationReason == .uncaughtSignal && child.terminationStatus == SIGTERM)
-  #expect(verified.withLock { $0 } == 0)
-  #expect(!FileManager.default.fileExists(atPath: pidPath))
-
-  let forward = ProxyLauncher.forwardPIDPath(instance, "openai")
-  try writeFile(forward, "999999")
-  try writeFile(TunnelIdentity.path(instance, "openai"), "{}")
-  launcher.killPIDFile(forward, label: "proxy tunnel", expect: .ssh)
-  #expect(!FileManager.default.fileExists(atPath: forward))
-  #expect(FileManager.default.fileExists(atPath: TunnelIdentity.path(instance, "openai")))
 }
 
 @Test func egressStartsConfinedUnderItsOwnProfile() throws {
