@@ -61,7 +61,8 @@ stop-and-confirm checklist: [`docs/trust-model.md`](docs/trust-model.md).
 Stop and confirm before merging code that adds an outbound URL, network
 listener, or egress rule; forwards a new secret into the guest; runs a
 subprocess on tainted bytes; writes a host path from tainted data; logs or
-traces tainted/secret content; or softens the `iso update` verification chain.
+traces tainted/secret content; softens the `iso update` verification chain;
+or adds a host service, cache or path reachable from more than one instance.
 
 ## Development commands
 

@@ -343,3 +343,42 @@ private func supervisedWorkloadEndsWhenItsProofIsLost(launch: SupervisedLaunch) 
       == SessionSupervisor.interval)
   #expect(SessionSupervisor.interval(for: try workloadRunning(guest, identity: nil)) == nil)
 }
+
+/// `iso run --fanout`'s headless launch: no PTY, output to the sink rather
+/// than this terminal, the guest status returned, and readiness rechecked
+/// before ssh is spawned.
+@Test func capturedLaunchRecordsItsPIDAndCapturesOutputWithoutATerminal() throws {
+  let guest = try FakeGuest()
+  defer { guest.remove() }
+  let argv = guest.root + "/argv"
+  try writeFile(
+    guest.root + "/bin/ssh",
+    "#!/bin/sh\nprintf '%s\\n' \"$@\" > '\(argv)'\nprintf 'out\\n'\nprintf 'err\\n' >&2\nexit 3\n",
+    mode: 0o755)
+  let healthy = Mutex(true)
+  let session = try WorkloadSession(session: SSHSession(target: guest.target), supervision: nil) {
+    guard healthy.withLock({ $0 }) else { throw HostError("test readiness revoked") }
+  }
+  let captured = Mutex<[UInt8]>([])
+  let result = try InteractiveSSH.runCaptured(
+    guest.client, session, ["claude", "-p", "fix it"], workingDirectory: GuestPath("/workspace"),
+    pidFile: "/tmp/iso-fanout-agent.pid", cancelled: { false },
+    sink: { _, bytes in captured.withLock { $0 += bytes } })
+  #expect(result == .exited(3))
+  let output = String(decoding: captured.withLock { $0 }, as: UTF8.self)
+  #expect(output.contains("out\n") && output.contains("err\n"))
+  let lines = (readFile(argv) ?? "").split(separator: "\n").map(String.init)
+  #expect(!lines.contains("-t"))
+  #expect(
+    lines.last
+      == "echo $$ > '/tmp/iso-fanout-agent.pid' && cd '/workspace' && exec 'claude' '-p' 'fix it'"
+  )
+  try FileManager.default.removeItem(atPath: argv)
+  healthy.withLock { $0 = false }
+  #expect(throws: HostError("test readiness revoked")) {
+    try InteractiveSSH.runCaptured(
+      guest.client, session, ["true"], workingDirectory: GuestPath("/workspace"),
+      pidFile: "/tmp/p", cancelled: { false }, sink: { _, _ in })
+  }
+  #expect(!FileManager.default.fileExists(atPath: argv))
+}

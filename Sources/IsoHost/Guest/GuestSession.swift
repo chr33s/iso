@@ -228,6 +228,30 @@ package struct WorkloadSession: Sendable {
     return try result.get()
   }
 
+  /// Like `attached`, with output captured by `sink` instead of inherited:
+  /// a headless fan-out branch. `cancelled` stops ssh on an interrupt.
+  fileprivate func streamed(
+    _ client: SSHClient, _ request: ProcessRunner.Request,
+    cancelled: @escaping @Sendable () -> Bool,
+    sink: (ProcessRunner.Stream, ArraySlice<UInt8>) -> Void
+  ) throws -> ProcessRunner.Termination {
+    var supervised = request
+    let supervisor = supervision.map {
+      SessionSupervisor(revalidate: revalidate, interval: $0)
+    }
+    supervised.isCancelled = { cancelled() || supervisor?.lost == true }
+    let result = Result { () throws(ProcessRunner.Failure) -> ProcessRunner.Termination in
+      try client.runner.stream(supervised) { stream, bytes throws(ProcessRunner.Failure) in
+        sink(stream, bytes)
+      }
+    }
+    let failure = supervisor?.finish()
+    if case .failure = result, let failure, !cancelled() {
+      throw SessionSupervisor.ended(failure)
+    }
+    return try result.get()
+  }
+
   package var target: SSHTarget { session.target }
   package var env: EnvForward {
     get { session.env }
@@ -490,10 +514,7 @@ package enum InteractiveSSH {
     ).launch(session.target, base: client.environment, pty: allocatePTY)
     // ssh sends its own TERM in the PTY request.
     if allocatePTY { launch.environment["TERM"] = term }
-    do { try workload.revalidate() } catch {
-      audit?.revalidationFailed()
-      throw error
-    }
+    try revalidate(workload, audit: audit)
     audit?.handoff(pty: allocatePTY, forwarded: session.env.names)
     do {
       let termination = try workload.attached(
@@ -509,7 +530,57 @@ package enum InteractiveSSH {
     }
   }
 
+  /// Rechecks the workload's readiness immediately before ssh is spawned;
+  /// a failure is audited and nothing is launched.
+  private static func revalidate(_ workload: WorkloadSession, audit: AuditInvocation?) throws {
+    do { try workload.revalidate() } catch {
+      audit?.revalidationFailed()
+      throw error
+    }
+  }
+
   private static let missingInteractiveSSH = "Failed to launch SSH — is the ssh client installed?"
+
+  /// A headless guest command for `iso run --fanout`: no terminal, stdin at
+  /// /dev/null, output to `sink`. The guest shell writes its process id to
+  /// `pidFile` before it execs `command`, so `stopCaptured` can end it.
+  package static func runCaptured(
+    _ client: SSHClient, _ workload: WorkloadSession, _ command: [String],
+    workingDirectory: GuestPath, pidFile: String, audit: AuditInvocation? = nil,
+    cancelled: @escaping @Sendable () -> Bool,
+    sink: (ProcessRunner.Stream, ArraySlice<UInt8>) -> Void
+  ) throws -> ProcessRunner.Termination {
+    let session = workload.session
+    guard let ssh = client.sshExecutable() else { throw HostError("Failed to launch SSH") }
+    let remote =
+      "echo $$ > \(shellEscape(pidFile)) && "
+      + "cd \(shellEscape(workingDirectory.rawValue)) && exec "
+      + command.map(shellEscape).joined(separator: " ")
+    let launch = try session.env.prepare(remote, terminal: .requested)
+      .launch(session.target, base: client.environment, pty: false)
+    try revalidate(workload, audit: audit)
+    audit?.handoff(pty: false, forwarded: session.env.names)
+    do {
+      let termination = try workload.streamed(
+        client,
+        client.request(ssh, launch.arguments, environment: launch.environment)
+          .with(deadline: .unbounded).with(overflow: .drain),
+        cancelled: cancelled, sink: sink)
+      audit?.transportEnded(termination)
+      return termination
+    } catch {
+      audit?.transportFailed(.sessionError)
+      throw error
+    }
+  }
+
+  /// Ends a `runCaptured` command by the process id its shell recorded.
+  /// Best effort: the guest is untrusted and may already have exited.
+  package static func stopCaptured(_ client: SSHClient, _ target: SSHTarget, pidFile: String) {
+    let quoted = shellEscape(pidFile)
+    _ = client.capture(
+      target, "test -s \(quoted) && kill -TERM \"$(cat \(quoted))\" 2>/dev/null; true")
+  }
 
   /// Like `run`, but returns the ssh status and can skip the PTY. Used by
   /// `iso run` so agent and cleanup outcomes stay distinguishable.

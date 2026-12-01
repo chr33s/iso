@@ -42,6 +42,24 @@ private let wrong = String(repeating: "b", count: 64)
   }
 }
 
+/// Each instance's proxy holds its own capability (docs/trust-model.md,
+/// "Instances share no guest-writable host state"): one instance's token must
+/// never authorize a request to a sibling instance's proxy.
+@Test func anotherInstancesCapabilityIsRefused() throws {
+  let first = String(repeating: "1", count: 64)
+  let second = String(repeating: "2", count: 64)
+  let proxies = [try Capability(first), try Capability(second)]
+  for (index, own) in [first, second].enumerated() {
+    let proxy = proxies[index]
+    let sibling = index == 0 ? second : first
+    #expect(proxy.verifies(own))
+    #expect(!proxy.verifies(sibling))
+    #expect(!proxy.authorizes([Header("Authorization", "Bearer " + sibling)]))
+    #expect(!proxy.authorizes([Header("X-API-Key", sibling)]))
+    #expect(!proxy.authorizes([Header("X-Goog-Api-Key", sibling)]))
+  }
+}
+
 @Test func exactOperationPolicy() throws {
   let allowedPaths: [Provider: [String]] = [
     .anthropic: ["/v1/messages", "/v1/messages/count_tokens"], .openai: ["/v1/responses"],

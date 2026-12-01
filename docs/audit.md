@@ -47,13 +47,18 @@ A run records, as separate typed events:
 
 | Kind | What it says |
 |---|---|
-| `invocation.requested` | command, role (`managed`/`administrative`), lifecycle (`persistent`, `disposable`, `existing`, `attachment`), the agent id and instance name as given, iso's own `--ask`, iso version |
+| `invocation.requested` | command, role (`managed`/`administrative`), lifecycle (`persistent`, `disposable`, `existing`, `attachment`), the agent id and instance name as given, iso's own `--ask`, iso version; for a branch of `iso run --fanout`, `fanout` (`session_id`, `branch`), a member absent from every other invocation |
 | `invocation.preparation_failed` | the stage (`resolve`, `prepare`, `start`, `connect`) where the invocation failed before its handoff; never the error text |
 | `invocation.environment` | after the running proof: instance, stable VM id and boot id (when known), image, guest OS, workspace mode, the boot's recorded egress and transport, policy mode and digest, proxied providers, the resolved agent definition and adapter version, the disposable session id; `requested` holds this invocation's configured egress, `proxy.mode` and session TTL; `unreadable` names host records that exist but could not be read, whose fields are then unknown rather than absent |
 | `launch.handoff` | at `InteractiveSSH.attach`: transport, PTY, the names of variables forwarded into the session (never values; adapter defaults are excluded) |
 | `launch.transport_ended` | the observed transport status: `exited N` or `signaled N` |
 | `launch.transport_failed` | `revalidation_failed`: the isolation recheck refused the handoff and no transport started; `session_error`: the launch or its supervision failed without an exit status |
 | `cleanup.observed` | a disposable run's cleanup: `destroyed`, `deferred`, `destroy_failed`, `start_failed` |
+
+Each branch of `iso run --fanout` is its own run, with its own audit run ID,
+the `fanout` member above, and its branch's disposable session id; its
+handoff records no PTY. `iso audit --run ID` prints `Fan-out: session S,
+branch K` for such a run, so a session's branches can be grouped.
 
 `transport exited 0` is the transport's status, never a verdict on the task.
 A run with no terminal event shows **no terminal outcome recorded**; iso does

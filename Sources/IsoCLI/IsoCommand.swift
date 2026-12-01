@@ -19,7 +19,7 @@ struct IsoCommand: ParsableCommand {
       Up.self, Setup.self, DevcontainerCommand.self, Start.self, Shell.self,
       ClaudeCommand.self, ClaudeAgentsCommand.self, CodexCommand.self, AntigravityCommand.self,
       RunCommand.self,
-      RunCleanup.self, Stop.self, Destroy.self,
+      RunCleanup.self, FanoutCommand.self, Stop.self, Destroy.self,
       List.self, Status.self, AgentCommand.self, ModelCommand.self, Logs.self, Push.self,
       Pull.self, Diff.self, Exec.self, CodeCommand.self, ZedCommand.self, Editor.self,
       SSHConfigCommand.self, Images.self, Resize.self,

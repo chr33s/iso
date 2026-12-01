@@ -10,6 +10,24 @@ SPDX-License-Identifier: Apache-2.0
 
 ### Added
 
+- **Fan-out runs:** `iso run AGENT --fanout N [--check -- CMD...] -- PROMPT`
+  runs one headless task in N disposable branches from a single captured
+  workspace snapshot, after an all-or-nothing host-capacity admission
+  (`run.fanout.max`, `run.fanout.reserve`). Each branch is staged for review;
+  `iso fanout list | status | logs | review | apply | cleanup` compares the
+  guest-reported results, applies one branch through the staged-pull
+  installer, and removes the rest. `iso run-cleanup --session` accepts a
+  fan-out session id. Each branch is an audited run carrying its `fanout`
+  session and branch.
+- **Incremental push:** after an earlier push of the same directory,
+  `iso push` sends only the entries the guest does not verifiably hold: the
+  host records what it sent (`<instance>/push-manifest.json`) and the
+  guest's `sha256sum` answer can only narrow that send list. `--full` sends
+  everything. Deletions are unchanged.
+- **Cross-instance isolation rule:** the trust model now states that
+  instances share no guest-writable host state, records the audit of current
+  shared surfaces, and the proxy mutation gate kills a fault that lets one
+  instance's capability token authorize another instance's proxy.
 - **Antigravity as a third agent:** images install Google's Antigravity CLI
   (`agy`), `iso antigravity` (alias `iso agy`) launches it with
   `--dangerously-skip-permissions` unless `--ask`, and `iso run antigravity`,

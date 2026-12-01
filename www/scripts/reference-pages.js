@@ -37,6 +37,7 @@ export const references = [
                     "exec",
                     "run",
                     "run-cleanup",
+                    "fanout",
                     "model",
                 ],
             },
@@ -195,8 +196,8 @@ export const references = [
                 slug: "execution",
                 title: "Execution and update settings",
                 summary:
-                    "Select execution hosts and configure release updates.",
-                sections: ["execution-section", "updates-section"],
+                    "Select execution hosts, fan-out admission, and release updates.",
+                sections: ["execution-section", "run", "updates-section"],
             },
             {
                 slug: "examples",

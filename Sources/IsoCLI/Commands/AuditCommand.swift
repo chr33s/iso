@@ -465,6 +465,9 @@ enum AuditText {
     lines.append(
       "  Command:     iso \(request.command.rawValue) (\(request.role.rawValue), \(request.lifecycle.rawValue)\(request.permissionMode.map { ", \($0.rawValue)" } ?? ""))"
     )
+    if let fanout = request.fanout {
+      lines.append("  Fan-out:     session \(fanout.sessionID), branch \(fanout.branch)")
+    }
     lines.append("  Started:     \(run.startedAt)")
     if let environment = run.environment?.fact {
       if let agent = environment.agent {

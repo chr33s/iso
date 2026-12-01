@@ -103,6 +103,11 @@ COMMANDS = [
     ["logs", "gamma"],
     ["logs", "nobody"],
     ["logs"],
+    ["fanout", "list"],
+    ["fanout", "status", "0123456789ab"],
+    ["fanout", "status", "0123456789ab", "--json"],
+    ["fanout", "status", "fedcba987654"],
+    ["fanout", "status", "NOT-HEX"],
 ]
 
 
@@ -173,6 +178,19 @@ def build_state(home):
                     "anthropic": {"credential": "cmd:pass show anthropic"}}),
     )
     write(state / "instances" / "gamma" / "proxy.json", json.dumps({}))
+    # A fan-out session record; its guest-reported detail carries an escape
+    # sequence that every reader neutralizes.
+    write(state / "fanout" / "0123456789ab.json", json.dumps({
+        "schema_version": 1, "backend": "apple-container", "session_id": "0123456789ab",
+        "owner_id": OWNER, "created_at": "2026-12-01T00:00:00Z", "workspace": "/Users/me/proj",
+        "agent": "claude", "image": "default", "check": ["make", "test"], "applied_branch": None,
+        "branches": [
+            {"index": 1, "instance": "proj-fo0123456789ab-b1", "run_session": "1" * 32,
+             "state": {"state": "staged", "stage_id": "00ff"}, "agent_exit": 0, "check_exit": 1},
+            {"index": 2, "instance": "proj-fo0123456789ab-b2", "run_session": "2" * 32,
+             "state": {"state": "failed", "reason": "boot"}, "detail": "boot \u001b[31mfailed"},
+        ],
+    }))
     template = {
         "version": 1, "created": "2026-09-27T00:00:00Z", "install_script_hash": HASH,
         "profiles": ["rust", "python"], "extra_packages": [], "post_install_hash": None,

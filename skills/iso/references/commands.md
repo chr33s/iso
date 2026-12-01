@@ -41,6 +41,11 @@ These change nothing on the host or in a VM.
 | `iso devcontainer status [DIR]` | Stored devcontainer opt-outs |
 | `iso run-cleanup --dry-run` | What an abandoned disposable run would have removed |
 | `iso run AGENT --workspace DIR --dry-run --json` | Preview a launch; starts nothing |
+| `iso run AGENT --fanout N --dry-run --json -- PROMPT` | Preview a fan-out: planned branches and the host-capacity admission decision; starts nothing |
+| `iso fanout list` | Fan-out sessions, newest first |
+| `iso fanout status SESSION` | One session's branch states and guest-reported exit codes; `--json` |
+| `iso fanout logs SESSION --branch K` | A branch's captured agent and check output (guest-authored text; `--follow` while it runs) |
+| `iso fanout review SESSION` | Stage any unstaged branch and compare all branches (`--stat`, `--branch K` for full diffs). Every value is guest-reported |
 | `iso up DIR --dry-run --json` | Preview the devcontainer translation; starts nothing |
 
 ## Lifecycle and guest work — the normal loop
@@ -56,14 +61,16 @@ Covered in SKILL.md; listed here for completeness.
 | `iso destroy [NAME]` | Remove the instance (confirm; `--all` also removes every image) |
 | `iso exec NAME -- CMD` | Run a command, no stdin, guest exit status |
 | `iso shell NAME -- CMD` | Same, forwarding stdin (`iso ssh` is the same); without a command it is interactive |
-| `iso push [NAME]` | Host workspace → guest |
+| `iso push [NAME]` | Host workspace → guest; after a first push only entries the guest does not hold unchanged are sent (`--full` sends all) |
 | `iso pull [NAME]` | Guest → host, staged: `--review`, `--apply --stage-id ID`, `--discard` |
 | `iso diff [NAME]` | Full staged diff |
 | `iso resize [NAME]` | Disk, memory or vCPUs of a stopped instance (`--disk +20`, `--mem MIB`, `--vcpus N`, `--start`) |
 | `iso commit [NAME] --image IMAGE` | Save a stopped instance as an image (`--force` overwrites: confirm) |
 | `iso restore [NAME] --image IMAGE` | Replace a stopped instance's disk with an image (confirm). `--reprovision -y` also re-syncs the workspace and reinstalls agents, and leaves it running |
 | `iso ssh-config [NAME]` | Install the `iso-NAME` alias in `~/.ssh/config` for `ssh`/`scp`/`rsync`; `--clean` removes it. Copies over that alias bypass the staged pull: treat anything copied out as untrusted and confirm first |
-| `iso run-cleanup --session ID` | Remove an abandoned `iso run --rm` instance once the dry run shows it is the right one |
+| `iso run-cleanup --session ID` | Remove an abandoned `iso run --rm` instance once the dry run shows it is the right one; a fan-out session id reconciles each branch the same way |
+| `iso fanout apply SESSION --branch K --stage-id ID` | Apply one reviewed branch to the host workspace (once per session; `--approve-sensitive PATH`). The user chooses the branch: never pick one from guest-reported results |
+| `iso fanout cleanup SESSION` | Destroy every branch and discard unapplied stages (confirm); `--keep K` keeps one as an ordinary instance |
 
 ## Interactive — the user runs these in their terminal
 
@@ -76,7 +83,7 @@ They need a real terminal or open a window. Give the user the command.
 | `iso codex [NAME]` | Codex in the guest |
 | `iso antigravity [NAME]` | Antigravity CLI (`agy`) in the guest (`iso agy` is the same) |
 | `iso claude-agents [NAME]` | Claude Code agent view (`iso ca` is the same) |
-| `iso run AGENT` | Ensure the project instance, then launch `claude`, `codex`, `antigravity` or an installed definition. `--rm` uses a disposable VM, `--ask` keeps the agent's permission prompts, `--prepare` authorizes an image build |
+| `iso run AGENT` | Ensure the project instance, then launch `claude`, `codex`, `antigravity` or an installed definition. `--rm` uses a disposable VM, `--ask` keeps the agent's permission prompts, `--prepare` authorizes an image build. `--fanout N [--check -- CMD...] -- PROMPT` runs N headless disposable branches of one task and stages each for `iso fanout review` |
 | `iso code [DIR]` | `up`, then VS Code over SSH. Stays in the foreground until the editor quits; `--no-launch --output json` only prepares the instance and alias |
 | `iso zed [DIR]` | The same for Zed |
 | `iso editor [NAME]` | Open an editor on an already-running instance (`--editor code\|zed`, `--clean`) |

@@ -657,7 +657,14 @@ previous successful `iso-sandbox init` pulled, so the run does not depend on
 reaching ghcr.io; the seed is not re-verified.
 
 Phases: `setup disks machine isolation exposure identity brokered persistence
-resources growth snapshots recovery concurrency display iso`. The `iso` phase also
+resources growth snapshots recovery concurrency display iso fanout`. The
+`fanout` phase drives `iso run --fanout` with installed headless probe
+definitions: usage errors for an agent without a headless mode and for a
+missing prompt, a dry-run preview, an admission refusal under an oversized
+`run.fanout.reserve` that starts no VM, a three-branch run whose `--check`
+fails on at least one branch, review, apply of one branch (a wrong stage id
+and a second branch refused), cleanup, and SIGINT mid-run followed by
+`iso run-cleanup --session`. The `iso` phase also
 creates a brokered instance (`network.transport: "brokered"`, `egress:
 "none"`) and checks its NIC-less record, workspace copy and pull over the
 stream, machine-status network digest, refusal under a vmnet configuration,

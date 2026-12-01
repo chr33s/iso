@@ -37,6 +37,10 @@ and [trust model](../trust-model.md) for supported behavior.
 - [Credential proxy proposal](issue-411-injecting-proxy.md).
 - [Sandboxy-inspired features](sandboxy-inspired-features-spec.md): draft
   proposal only; it records no implementation or qualification.
+- [BranchVM-inspired features](branchvm-inspired-features-spec.md): fan-out
+  runs (`iso run --fanout`, implemented), the cross-instance isolation rule
+  (implemented), the incremental-push measurement gate, and the warm
+  snapshot-restore spike (no-go for now).
 
 ## Editors
 

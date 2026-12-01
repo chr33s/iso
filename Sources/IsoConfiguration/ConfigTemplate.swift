@@ -139,6 +139,15 @@ package enum ConfigTemplate {
       // omitted; "unlimited" for an ordinary local instance only).
       // "limits": { "session_ttl": "8h" },
 
+      // `iso run --fanout N`: the largest N (2-16, default 4), and the host memory,
+      // vCPUs and disk that admission leaves free for everything else.
+      // "run": {
+      //   "fanout": {
+      //     "max": 4,
+      //     "reserve": { "mem_size_mib": 4096, "vcpu_count": 2, "disk_gib": 20 }
+      //   }
+      // },
+
       // macOS guests and Linux `desktop` images: let an agent drive its own display
       // through the `iso-cu` MCP server (frames per second 1-10, default 4).
       // Fixed per instance at creation. See docs/configuration.md.

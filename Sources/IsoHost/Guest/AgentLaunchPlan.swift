@@ -2,6 +2,16 @@ import Foundation
 import IsoConfiguration
 import IsoCore
 
+/// How an adapter runs without a terminal, for `iso run --fanout`. The
+/// caller's arguments must carry the prompt.
+package enum AgentHeadlessMode: Sendable, Equatable {
+  /// The adapter puts these arguments first (`claude -p`, `codex exec`).
+  case leading([String])
+  /// A definition without a compiled adapter is headless only when it
+  /// declares `launch.terminal: "never"`.
+  case definitionTerminalNever
+}
+
 /// What a compiled adapter will do. Definitions select an entry; they do not
 /// supply its code, credential destination, or broker routes.
 package struct AgentAdapterContract: Sendable, Equatable {
@@ -15,6 +25,8 @@ package struct AgentAdapterContract: Sendable, Equatable {
   /// Flags the adapter injects. A definition must not set them.
   package let managedFlags: Set<String>
   package let providerName: String?
+  /// Nil: the adapter declares no headless mode, so fan-out refuses it.
+  package var headless: AgentHeadlessMode? = nil
 
   package func manages(_ argument: String) -> Bool {
     managedFlags.contains(AgentDispatch.flagName(argument))
@@ -22,16 +34,18 @@ package struct AgentAdapterContract: Sendable, Equatable {
 
   package static let none = AgentAdapterContract(
     id: .none, contractVersion: contractVersion, logicalExecutables: [], supportsAsk: false,
-    terminalModes: Set(AgentTerminalMode.allCases), managedFlags: [], providerName: nil)
+    terminalModes: Set(AgentTerminalMode.allCases), managedFlags: [], providerName: nil,
+    headless: .definitionTerminalNever)
   package static let claude = AgentAdapterContract(
     id: .claude, contractVersion: contractVersion, logicalExecutables: ["claude"],
     supportsAsk: true, terminalModes: Set(AgentTerminalMode.allCases),
     managedFlags: ["--permission-mode", "--dangerously-skip-permissions"],
-    providerName: "anthropic")
+    providerName: "anthropic", headless: .leading(["-p"]))
   package static let codex = AgentAdapterContract(
     id: .codex, contractVersion: contractVersion, logicalExecutables: ["codex"],
     supportsAsk: true, terminalModes: Set(AgentTerminalMode.allCases),
-    managedFlags: ["--dangerously-bypass-approvals-and-sandbox"], providerName: "openai")
+    managedFlags: ["--dangerously-bypass-approvals-and-sandbox"], providerName: "openai",
+    headless: .leading(["exec"]))
   package static let antigravity = AgentAdapterContract(
     id: .antigravity, contractVersion: contractVersion, logicalExecutables: ["agy"],
     supportsAsk: true, terminalModes: Set(AgentTerminalMode.allCases),
@@ -182,14 +196,18 @@ package enum AgentDispatch {
 
   package static func invocation(
     plan: AgentLaunchPlan, passthrough: [String], guestUser: GuestUser, codexAccount: Bool,
-    stdinIsTerminal: Bool, stdoutIsTerminal: Bool
+    stdinIsTerminal: Bool, stdoutIsTerminal: Bool, headless: Bool = false
   ) throws -> AgentInvocation {
     guard plan.adapter.terminalModes.contains(plan.terminal) else {
       throw HostError(
         "adapter '\(plan.adapter.id)' does not support terminal mode '\(plan.terminal.rawValue)'")
     }
+    var leading: [String] = []
+    if headless {
+      leading = try headlessArguments(plan, passthrough: passthrough)
+    }
     let allocatePTY: Bool
-    switch plan.terminal {
+    switch headless ? .never : plan.terminal {
     case .required:
       guard stdinIsTerminal && stdoutIsTerminal else {
         throw HostError("terminal mode 'required' needs a terminal on stdin and stdout")
@@ -210,7 +228,7 @@ package enum AgentDispatch {
     switch plan.adapter.id.rawValue {
     case AgentAdapterID.claude.rawValue:
       binary = guestUser.claudeBinary.rawValue
-      tail = defaults + passthrough
+      tail = leading + defaults + passthrough
       if plan.ask {
         guard !tail.contains(where: { flagName($0) == "--permission-mode" }) else {
           throw HostError("passthrough flag --permission-mode conflicts with --ask")
@@ -230,7 +248,8 @@ package enum AgentDispatch {
         )
       }
       binary = (codexAccount ? GuestBinaries.codexAccount : GuestBinaries.codex).rawValue
-      tail = CodexChecks.launchArguments(ask: plan.ask, forwarded)
+      // `codex exec` takes the bypass flag after the subcommand.
+      tail = leading + CodexChecks.launchArguments(ask: plan.ask, forwarded)
     case AgentAdapterID.antigravity.rawValue:
       binary = GuestBinaries.agy.rawValue
       tail = AntigravityChecks.launchArguments(ask: plan.ask, defaults + passthrough)
@@ -243,5 +262,32 @@ package enum AgentDispatch {
     return AgentInvocation(
       argv: [binary] + tail, workingDirectory: plan.workingDirectory, allocatePTY: allocatePTY,
       defaults: plan.defaults)
+  }
+
+  /// Why `plan` cannot run headless, or nil. Checked before any VM starts.
+  package static func headlessRefusal(_ plan: AgentLaunchPlan, passthrough: [String]) -> String? {
+    switch plan.adapter.headless {
+    case nil:
+      return
+        "agent '\(plan.definition.id)' (adapter '\(plan.adapter.id)') declares no headless mode; fan-out runs agents without a terminal"
+    case .definitionTerminalNever?:
+      guard plan.terminal == .never else {
+        return
+          "agent '\(plan.definition.id)' must declare launch.terminal \"never\" to run headless"
+      }
+    case .leading?:
+      break
+    }
+    if passthrough.isEmpty {
+      return
+        "fan-out needs a non-interactive prompt in the agent arguments after `--`"
+    }
+    return nil
+  }
+
+  static func headlessArguments(_ plan: AgentLaunchPlan, passthrough: [String]) throws -> [String] {
+    if let refusal = headlessRefusal(plan, passthrough: passthrough) { throw HostError(refusal) }
+    if case .leading(let arguments)? = plan.adapter.headless { return arguments }
+    return []
   }
 }

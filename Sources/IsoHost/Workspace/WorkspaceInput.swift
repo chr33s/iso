@@ -152,10 +152,44 @@ package struct InputReport: Equatable {
   /// Tracked files deleted on the host, eligible for removal from the
   /// guest copy by a push (never reserved, excluded or secret-named).
   package var deletedTracked: [String] = []
+  /// Every selected entry by path, as an incremental push compares it.
+  var entries: [String: PushManifest.Entry] = [:]
+}
+
+/// One captured workspace input sent unchanged to several instances
+/// (`iso run --fanout`): every branch receives byte-identical input, however
+/// the host directory changes after capture. The owner removes it.
+package final class SharedWorkspaceInput: Sendable {
+  let snapshot: InputSnapshot
+  /// The canonical host directory it was captured from.
+  package let root: String
+
+  init(snapshot: InputSnapshot, root: String) {
+    self.snapshot = snapshot
+    self.root = root
+  }
+
+  package var id: String { snapshot.id }
+  package var selected: Int { snapshot.report.selected }
+
+  /// Captures `root` once under `stateDirectory` with the `iso push` input rules.
+  package static func capture(
+    root: String, input: WorkspaceInputConfig, stateDirectory: String
+  ) throws -> SharedWorkspaceInput {
+    guard let canonical = canonicalPath(root) else {
+      throw HostError("\(neutralizeControls(root)) does not exist")
+    }
+    let snapshot = try InputSnapshot.capture(
+      root: canonical, input: input, budget: InputBudget(input.limits),
+      stateDirectory: stateDirectory)
+    return SharedWorkspaceInput(snapshot: snapshot, root: canonical)
+  }
+
+  package func remove() { snapshot.remove() }
 }
 
 /// An immutable copy of one root's selected entries in private host state.
-final class InputSnapshot {
+final class InputSnapshot: Sendable {
   let id: String
   let directory: String
   let report: InputReport
@@ -371,6 +405,8 @@ final class InputSnapshot {
             throw HostError.posix("Failed to create", tree + "/" + ancestor)
           }
           selected[ancestor] = .directory
+          report.entries[ancestor] = .init(
+            path: ancestor, kind: .directory, mode: 0o755, size: 0, digest: "")
         }
       }
       if selected[path] != nil { return }
@@ -384,6 +420,8 @@ final class InputSnapshot {
           throw HostError.posix("Failed to create", tree + "/" + path)
         }
         selected[path] = .directory
+        report.entries[path] = .init(
+          path: path, kind: .directory, mode: UInt32(before.st_mode & 0o7777), size: 0, digest: "")
       case S_IFLNK:
         guard let target = try? FileManager.default.destinationOfSymbolicLink(atPath: source),
           StageBuilder.staysInside(link: path, target: target)
@@ -396,6 +434,7 @@ final class InputSnapshot {
           throw HostError.posix("Failed to copy link", path)
         }
         selected[path] = .link
+        report.entries[path] = .init(path: path, kind: .link, mode: 0, size: 0, digest: target)
       case S_IFREG:
         guard before.st_nlink == 1 else {
           record(path, "unsupported")
@@ -413,7 +452,7 @@ final class InputSnapshot {
           mode_t(before.st_mode & 0o755) | 0o600)
         guard output >= 0 else { throw HostError.posix("Failed to create", tree + "/" + path) }
         defer { close(output) }
-        _ = try StageBuilder.sha256(fd: input, path: path, copyingTo: output)
+        let digest = try StageBuilder.sha256(fd: input, path: path, copyingTo: output)
         var after = stat()
         guard fstat(input, &after) == 0, after.st_ino == before.st_ino,
           after.st_size == before.st_size,
@@ -422,6 +461,9 @@ final class InputSnapshot {
         else { throw SourceChanged(path: path) }
         fchmod(output, mode_t(before.st_mode & 0o755))
         selected[path] = .file
+        report.entries[path] = .init(
+          path: path, kind: .file, mode: UInt32(before.st_mode & 0o755),
+          size: UInt64(before.st_size), digest: digest)
         report.selected += 1
         report.bytes += UInt64(before.st_size)
       default:
@@ -455,6 +497,7 @@ final class InputSnapshot {
         if chained {
           unlink(tree + "/" + path)
           selected[path] = nil
+          report.entries[path] = nil
           report.links.append(path)
         }
       }

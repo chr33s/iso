@@ -34,6 +34,9 @@ package struct BootOptions {
 package struct CreationRequest {
   package var boot: BootOptions
   package var workspaceDirectory: String?
+  /// With `workspaceDirectory`: send this captured input instead of
+  /// capturing the directory again (`iso run --fanout`).
+  package var sharedInput: SharedWorkspaceInput?
   package var gitRepo: String?
   package var disk: GiB?
   package var mounts: [Mount] = []

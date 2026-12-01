@@ -111,6 +111,8 @@ package struct IsoConfig: Sendable, Equatable {
   /// `coreai`: paravirtualized Core AI accelerators for macOS guests; nil
   /// when off (docs/design/paravirtualized-coreai.md).
   package let coreAI: CoreAIConfig?
+  /// `run`: settings for `iso run`, currently fan-out admission.
+  package let run: RunConfig
 
   package init(
     dataDirectory: HostPath, vm: VMConfig, sshPort: UInt16, github: GitHubAuth?,
@@ -123,8 +125,9 @@ package struct IsoConfig: Sendable, Equatable {
     editor: EditorConfig, execution: ExecutionConfig = .defaults, policy: CompiledPolicy?,
     network: NetworkConfig = .defaults, workspaceInput: WorkspaceInputConfig = .defaults,
     revokedGrantIDs: [String] = [], computerUse: ComputerUseConfig = .off,
-    coreAI: CoreAIConfig? = nil
+    coreAI: CoreAIConfig? = nil, run: RunConfig = .defaults
   ) {
+    self.run = run
     self.computerUse = computerUse
     self.coreAI = coreAI
     self.revokedGrantIDs = revokedGrantIDs
@@ -542,6 +545,47 @@ package struct LimitsConfig: Sendable, Equatable {
 
   /// DEF-01: an 8h boot lifetime unless configured otherwise.
   package static let defaults = LimitsConfig(sessionTTL: .eightHours)
+}
+
+/// `run` (docs/configuration.md#run).
+package struct RunConfig: Sendable, Equatable {
+  package let fanout: FanoutConfig
+
+  package init(fanout: FanoutConfig) { self.fanout = fanout }
+
+  package static let defaults = RunConfig(fanout: .defaults)
+}
+
+/// `run.fanout`: limits for `iso run --fanout N`.
+package struct FanoutConfig: Sendable, Equatable {
+  /// The largest N accepted, in `2...maxCeiling`.
+  package let max: UInt8
+  /// Host capacity held back from fan-out admission.
+  package let reserve: FanoutReserve
+
+  package static let maxCeiling: UInt8 = 16
+
+  package init(max: UInt8, reserve: FanoutReserve) {
+    self.max = max
+    self.reserve = reserve
+  }
+
+  package static let defaults = FanoutConfig(max: 4, reserve: .defaults)
+}
+
+/// `run.fanout.reserve`: memory, vCPUs and disk that admission leaves free.
+package struct FanoutReserve: Sendable, Equatable {
+  package let memoryMiB: UInt32
+  package let vcpus: UInt32
+  package let diskGiB: UInt32
+
+  package init(memoryMiB: UInt32, vcpus: UInt32, diskGiB: UInt32) {
+    self.memoryMiB = memoryMiB
+    self.vcpus = vcpus
+    self.diskGiB = diskGiB
+  }
+
+  package static let defaults = FanoutReserve(memoryMiB: 4096, vcpus: 2, diskGiB: 20)
 }
 
 /// `editor`: how `iso code`, `iso zed` and `iso editor` run the local editor.

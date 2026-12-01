@@ -47,6 +47,11 @@ MUTATIONS = [
     ("stripped header is preserved", "IsoProxyCore/HeaderPolicy.swift", '!removed.contains($0.name.lowercased())', '!removed.contains($0.name.lowercased()) || true'),
     ("capability equality is inverted", "IsoProxyCore/Capability.swift",
      'return HMAC<SHA256>.isValidAuthenticationCode', 'return !HMAC<SHA256>.isValidAuthenticationCode'),
+    # Cross-instance isolation (docs/trust-model.md): a proxy must not accept
+    # a sibling instance's well-formed capability.
+    ("capability accepts another instance's token", "IsoProxyCore/Capability.swift",
+     'return HMAC<SHA256>.isValidAuthenticationCode(tag, authenticating: bytes, using: key)',
+     'return bytes.count == 32'),
     ("header field limit removed", "IsoProxyTransport/InboundPipeline.swift",
      "limits.maxHeaderFieldSize = Limits.headerFieldBytes", "limits.maxHeaderFieldSize = 80 * 1024"),
     ("header block limit removed", "IsoProxyTransport/InboundPipeline.swift",

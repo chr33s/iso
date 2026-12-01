@@ -7,7 +7,7 @@ set -uo pipefail
 #
 # Usage: tests/integration-apple-sandbox.sh [--only PHASE[,PHASE...]] [--keep]
 #   Phases: setup disks machine isolation exposure identity brokered
-#           persistence resources growth snapshots recovery concurrency display iso
+#           persistence resources growth snapshots recovery concurrency display iso fanout
 #   ISO_TEST_DESKTOP_KERNEL=PATH: a pinned desktop kernel
 #   (scripts/build-desktop-kernel.sh) for the display phase, which skips
 #   without it.
@@ -1271,9 +1271,10 @@ PY
     fi
 fi
 
-if want iso; then
-    echo ""
-    echo "=== Phase: iso ==="
+ISO_PREPARED=0
+# Builds iso and the boundary fixture image once, for the iso and fanout phases.
+iso_prepare() {
+    [[ "$ISO_PREPARED" == 1 ]] && return 0
     # Free the host for iso's own sandbox.
     sbx stop "$A" >/dev/null 2>&1
     sbx stop "$B" >/dev/null 2>&1
@@ -1311,6 +1312,13 @@ if want iso; then
         fail "iso setup builds, verifies, and publishes the boundary fixture image" "see $WORK/iso-build.log, $WORK/iso-setup.log"
         summary
     fi
+    ISO_PREPARED=1
+}
+
+if want iso; then
+    echo ""
+    echo "=== Phase: iso ==="
+    iso_prepare
     printf 'export FROM_ENV_FILE="from file"\nOVERRIDDEN=file\n' >"$WORK/e2e.env"
     if iso up "$WORK/project" --name e2e --no-agents --no-github --env-file "$WORK/e2e.env" \
         --env OVERRIDDEN=cli >"$WORK/iso-up.log" 2>&1; then
@@ -1506,6 +1514,15 @@ if want iso; then
         iso exec e2e -- test ! -e /workspace/gone.txt
     check "other tracked files stay" test "$(iso exec e2e -- cat /workspace/kept.txt)" = b
     check "guest files outside the selection stay" iso exec e2e -- test -e /workspace/marker
+    # Incremental push (docs/workspaces.md#incremental-push): the guest's
+    # own hashes decide, so a file edited in the guest is sent again.
+    iso exec e2e -- sh -c 'echo guest-edit > /workspace/kept.txt' >/dev/null
+    out="$(trk -vv push e2e --dir "$WORK/tracked" --force 2>&1)"
+    check "a repeat push is incremental" grep -q "Sending 1 of 1 entries; 0 files are unchanged" <<<"$out"
+    check "an incremental push restores a file edited in the guest" \
+        test "$(iso exec e2e -- cat /workspace/kept.txt)" = b
+    out="$(trk -vv push e2e --dir "$WORK/tracked" --force 2>&1)"
+    check "an unchanged repeat push sends nothing" grep -q "Sending 0 of 1 entries; 1 files are unchanged" <<<"$out"
     iso exec e2e -- rm -f /workspace/kept.txt >/dev/null
 
     # What iso's own sandbox exposes, with a live agent and the canary in
@@ -1915,6 +1932,109 @@ PY
     check "the runtime has no sandbox left" test "$(csbx list | jq length)" = 0
     check "the instance state is gone" test ! -e "$CSTATE/instances/e2e"
     check "the committed image can be deleted" iso images --delete e2e-snap
+fi
+
+# ── iso run --fanout (docs/commands.md#fan-out-runs) ────────
+
+if want fanout; then
+    echo ""
+    echo "=== Phase: fanout ==="
+    sbx stop "$A" >/dev/null 2>&1
+    sbx stop "$B" >/dev/null 2>&1
+    iso_prepare
+    FPROJ="$WORK/fanout-project"
+    mkdir -p "$FPROJ"
+    echo "$RUN" >"$FPROJ/marker"
+    # A headless probe agent (adapter none, terminal never): it reports the
+    # prompt and writes the workspace marker into a new file.
+    printf '%s\n' '{"schema_version":1,"id":"fanout-probe","display_name":"Fan-out probe","launch":{"argv":["sh","-c","echo \"agent $1\"; cat marker > result.txt","sh"],"terminal":"never"},"auth_adapter":"none"}' \
+        >"$WORK/fanout-probe.json"
+    printf '%s\n' '{"schema_version":1,"id":"fanout-sleeper","display_name":"Fan-out sleeper","launch":{"argv":["sh","-c","sleep 600","sh"],"terminal":"never"},"auth_adapter":"none"}' \
+        >"$WORK/fanout-sleeper.json"
+    iso agent add "$WORK/fanout-probe.json" --yes >/dev/null 2>&1
+    iso agent add "$WORK/fanout-sleeper.json" --yes >/dev/null 2>&1
+    fiso() { (cd "$FPROJ" && "$ISO" --config "$CCFG" "$@" </dev/null); }
+    sandboxes() { csbx list | jq length; }
+    before="$(sandboxes)"
+
+    rc=0; fiso run antigravity --fanout 2 -- go >/dev/null 2>&1 || rc=$?
+    check "fanout: an agent without a headless mode is a usage error" test "$rc" = 2
+    rc=0; fiso run fanout-probe --fanout 2 >/dev/null 2>&1 || rc=$?
+    check "fanout: a run without a prompt is a usage error" test "$rc" = 2
+    fiso run fanout-probe --fanout 3 --dry-run --json -- go >"$WORK/fanout-preview.json" 2>/dev/null
+    check "fanout: the dry run previews three branches and admits them" \
+        test "$(jq -r '"\(.kind) \(.branches) \(.admitted)"' "$WORK/fanout-preview.json")" = "fanout_preview 3 true"
+
+    # Admission refusal: a reserve larger than the Mac refuses the whole run.
+    jq '. + {run: {fanout: {reserve: {mem_size_mib: 1000000000}}}}' "$CCFG" >"$WORK/iso-fanout-small.jsonc"
+    rc=0
+    (cd "$FPROJ" && "$ISO" --config "$WORK/iso-fanout-small.jsonc" run fanout-probe --fanout 2 -- go \
+        </dev/null >/dev/null 2>"$WORK/fanout-refused.err") || rc=$?
+    check "fanout: admission refuses a request that does not fit" test "$rc" = 1
+    check "fanout: the refusal shows the numbers and the largest N" \
+        grep -q "largest N that fits: 0" "$WORK/fanout-refused.err"
+    check "fanout: a refused run starts no VM" test "$(sandboxes)" = "$before"
+    check "fanout: a refused run records no session" test -z "$(fiso fanout list 2>/dev/null)"
+
+    # Three branches; guest IPs are 10.231.N.2 for consecutive N, so a check
+    # that passes only on an even N fails on at least one branch.
+    rc=0
+    fiso run fanout-probe --fanout 3 --check -- \
+        sh -c 'n=$(ip -4 -o addr show | sed -n "s/.*10\.231\.\([0-9]*\)\.2.*/\1/p" | head -1); test $((n % 2)) -eq 0' \
+        -- go >"$WORK/fanout-run.out" 2>"$WORK/fanout-run.err" || rc=$?
+    check "fanout: a three-branch run completes" test "$rc" = 0
+    session="$(tr -d '[:space:]' <"$WORK/fanout-run.out")"
+    check "fanout: the session id is printed on stdout" grep -qE '^[0-9a-f]{12}$' <<<"$session"
+    fiso fanout status "$session" --json >"$WORK/fanout-status.json" 2>/dev/null
+    check "fanout: every branch is staged" \
+        test "$(jq -r '[.session.branches[].state.state] | unique | join(",")' "$WORK/fanout-status.json")" = staged
+    check "fanout: every agent exited 0" \
+        test "$(jq -r '[.session.branches[].agent_exit] | unique | join(",")' "$WORK/fanout-status.json")" = 0
+    check "fanout: one branch failed its check and one passed" \
+        test "$(jq -r '[.session.branches[].check_exit == 0] | unique | join(",")' "$WORK/fanout-status.json")" = "false,true"
+    check "fanout: each branch is its own audited run" \
+        test "$(grep -c 'Audit run run_' "$WORK/fanout-run.err")" = 3
+    check "fanout: logs show the branch's agent output" \
+        grep -q "agent go" <<<"$(fiso fanout logs "$session" --branch 1 2>/dev/null)"
+    review="$(fiso fanout review "$session" 2>/dev/null)"
+    check "fanout: review labels values as guest-reported" grep -q "reported by the guest" <<<"$review"
+    check "fanout: review shows one row per branch" test "$(grep -cE '^b[0-9]+ ' <<<"$review")" = 3
+    stage1="$(jq -r '.session.branches[0].state.stage_id' "$WORK/fanout-status.json")"
+    stage2="$(jq -r '.session.branches[1].state.stage_id' "$WORK/fanout-status.json")"
+    check "fanout: a stage id other than the reviewed one is refused" \
+        refuses fiso fanout apply "$session" --branch 1 --stage-id "$stage2"
+    check "fanout: apply installs the chosen branch" \
+        fiso fanout apply "$session" --branch 1 --stage-id "$stage1"
+    check "fanout: the applied branch's result reaches the host" test "$(cat "$FPROJ/result.txt")" = "$RUN"
+    check "fanout: a second branch of the session is refused" \
+        refuses fiso fanout apply "$session" --branch 2 --stage-id "$stage2"
+    check "fanout: cleanup destroys every branch" fiso fanout cleanup "$session"
+    check "fanout: no branch sandbox remains" test "$(sandboxes)" = "$before"
+    check "fanout: the session record is removed" test -z "$(fiso fanout list 2>/dev/null)"
+
+    # SIGINT mid-run stops the agents and keeps the instances for run-cleanup.
+    (cd "$FPROJ" && exec "$ISO" --config "$CCFG" run fanout-sleeper --fanout 2 -- go \
+        </dev/null >"$WORK/fanout-int.out" 2>"$WORK/fanout-int.err") &
+    fpid=$!
+    for _ in $(seq 600); do
+        grep -q "Running 2 agent" "$WORK/fanout-int.err" 2>/dev/null && break
+        sleep 0.5
+    done
+    sleep 3
+    kill -INT "$fpid"
+    rc=0; wait "$fpid" || rc=$?
+    check "fanout: SIGINT ends the run with a failure status" test "$rc" != 0
+    isession="$(grep -oE 'Fan-out session [0-9a-f]{12}' "$WORK/fanout-int.err" | head -1 | cut -d' ' -f3)"
+    check "fanout: the interrupted session is named" test -n "$isession"
+    check "fanout: interrupted branches keep their reason" \
+        test "$(fiso fanout status "$isession" --json 2>/dev/null | jq -r '[.session.branches[].state.reason] | unique | join(",")')" = interrupted
+    check "fanout: SIGINT keeps the branch instances" test "$(sandboxes)" = "$((before + 2))"
+    check "fanout: run-cleanup --dry-run lists the session" \
+        grep -q "fanout $isession" <<<"$(fiso run-cleanup --dry-run 2>/dev/null)"
+    check "fanout: run-cleanup reconciles the abandoned session" \
+        fiso run-cleanup --session "$isession"
+    check "fanout: run-cleanup leaves no branch sandbox" test "$(sandboxes)" = "$before"
+    check "fanout: run-cleanup removes the session record" test -z "$(fiso fanout list 2>/dev/null)"
 fi
 
 summary

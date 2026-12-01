@@ -277,6 +277,13 @@ package struct MachineSidecar: Sendable, Equatable, Codable {
     return copy
   }
 
+  /// `iso fanout cleanup --keep K`: the kept branch becomes an ordinary instance.
+  package func markingReusable() -> MachineSidecar {
+    var copy = self
+    copy.lifecycle = .reusable
+    return copy
+  }
+
   /// Refuse a record that is not this installation's, or whose runtime name
   /// was not generated for it.
   package func checkOwner(_ owner: Owner) throws(RuntimeError) {

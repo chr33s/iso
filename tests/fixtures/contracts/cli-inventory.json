@@ -123,6 +123,32 @@
     "<name>",
     "<command>"
   ],
+  "fanout": [],
+  "fanout apply": [
+    "<session>",
+    "--branch",
+    "--stage-id",
+    "--approve-sensitive"
+  ],
+  "fanout cleanup": [
+    "<session>",
+    "--keep"
+  ],
+  "fanout list": [],
+  "fanout logs": [
+    "<session>",
+    "--branch",
+    "--follow"
+  ],
+  "fanout review": [
+    "<session>",
+    "--stat",
+    "--branch"
+  ],
+  "fanout status": [
+    "<session>",
+    "--json"
+  ],
   "github": [],
   "github assign-pat": [
     "--vm",
@@ -383,6 +409,7 @@
     "<name>",
     "--dir",
     "--force",
+    "--full",
     "--exclude-git"
   ],
   "resize": [
@@ -413,6 +440,8 @@
     "--prepare",
     "--egress",
     "--allow-host",
+    "--fanout",
+    "--check",
     "<args>"
   ],
   "run-cleanup": [

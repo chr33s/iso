@@ -262,9 +262,16 @@ package final class ProjectLifecycle {
       guard let absolute = canonicalPath(directory) else {
         throw HostError("Failed to resolve \(directory)")
       }
-      try transfer.sendSnapshot(
-        transferTarget, root: absolute, to: guestWorkspace, input: config.workspaceInput,
-        budget: budget, stateDirectory: instance.directory + "/inputs", audit: instance)
+      if let shared = options.sharedInput {
+        guard shared.root == absolute else {
+          throw HostError("the captured workspace input is not of \(neutralizeControls(absolute))")
+        }
+        try transfer.sendShared(transferTarget, shared, to: guestWorkspace, audit: instance)
+      } else {
+        try transfer.sendSnapshot(
+          transferTarget, root: absolute, to: guestWorkspace, input: config.workspaceInput,
+          budget: budget, stateDirectory: instance.directory + "/inputs", audit: instance)
+      }
       transfer.initializeGuestRepository(transferTarget, guestWorkspace)
       try WorkspaceState(guestPath: guestWorkspace, source: .workspace(hostPath: absolute))
         .save(instance, diagnostics: diagnostics)

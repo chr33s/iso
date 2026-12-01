@@ -118,6 +118,31 @@ from its HEAD; any other is kept and named. Nothing else in the guest is
 deleted. A non-Git directory needs an explicit
 `workspace.input.mode = "paths"` selection.
 
+### Incremental push
+
+Every push still captures the whole selected snapshot, but it need not send
+all of it. After a successful send, the host records what it sent in
+`<instance>/push-manifest.json` (owner-only; path, kind, mode, size and
+SHA-256 of each entry, with the host directory and guest path). On the next
+push from the same directory:
+
+1. A regular file is a *candidate* to skip only when the host record says the
+   last push sent it with the same mode, size and hash.
+2. The guest runs `sha256sum` over the candidates' names (sent on stdin). Its
+   answer is untrusted: a line counts only if it is well formed and names a
+   candidate, and a name answered twice with different hashes counts as
+   unanswered.
+3. The host sends, as one tar stream, every entry except the candidates whose
+   guest hash matches: changed and new files, files missing or different in
+   the guest, and every directory and link.
+
+The guest's hashes only remove names from the host's own send list. A guest
+that lies can at worst keep content it could have written itself; no host
+path, command or credential depends on its answer. The first push of an
+instance, a push from another directory, an unreadable record, and
+`iso push --full` send everything. Deletions are unchanged: only the tracked
+files the host deleted, under the rules above.
+
 ## Pulling: guest to host
 
 Every pull is received into a host-side stage, validated, and installed by
@@ -248,6 +273,15 @@ incomplete; returned source stays untrusted for later host use.
 
 A pull never deletes local files. One apply runs at a time per user, across
 instances and data roots.
+
+### Fan-out runs
+
+[`iso run --fanout N`](commands.md#fan-out-runs) sends one captured input
+snapshot to N branch instances, and stages each branch's guest workspace
+through this same path; each branch instance keeps its own single selected
+stage. `iso fanout apply` applies exactly one branch's stage through the same
+installer and rules as `--apply --stage-id`, and refuses a second branch of the
+same session.
 
 ## Default exclusions
 

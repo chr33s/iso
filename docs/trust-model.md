@@ -44,6 +44,36 @@ exposure.
 Treat the guest as **untrusted** from the host's point of view, even though the
 user launched it.
 
+## Cross-instance isolation
+
+**Instances share no guest-writable host state.** A host-side service,
+cache, mount or file that more than one instance can reach is a channel
+between those instances. It is permitted only if (a) it is per-instance,
+with its own process, token or path, or (b) every instance reaches it
+read-only and its content is host-authored. This rule covers credential and
+egress proxies, package or build caches, image stores, port forwards and
+any future shared volume. A shared upstream that iso does not control
+(a provider API, a package registry) remains an exfiltration path and is
+listed as an accepted residual risk, not a boundary.
+
+The rule exists because a hardware boundary does not stop agents that can
+all write to one shared service: in published evaluations, agents in
+separate sandboxes used a shared package-cache proxy as a message board and
+as an SSRF pivot while the VM and container boundaries held.
+
+Current surfaces, audited against the rule:
+
+| Surface | Sharing | Result |
+|---|---|---|
+| `iso-proxy` credential proxy | One confined process per instance and provider, on a per-instance loopback port, with a capability token minted per start (`ProxyLifecycle.start`). One instance's token does not authorize a sibling's proxy (`anotherInstancesCapabilityIsRefused`, killed by the proxy mutation gate). | Per-instance (a) |
+| `iso-egress` filtered egress | One process per instance boot (`ProxyLifecycle.startEgress`): its own port, capability, readiness key and lease process, bound to that boot's id. | Per-instance (a) |
+| Image store | Instance disks are `clonefile(2)` copies (`iso-sandbox/Sources/IsoSandboxCore/Layout.swift`); no guest writes the image. | Read-only, host-authored (b) |
+| VM leases (`~/.iso/run/leases`) | Written by iso-sandbox owner processes; no guest reaches them. | Host-authored (b) |
+| Port forwards | Per-instance host listeners; collisions are refused before boot. | Per-instance (a) |
+| Workspace and mounts | Each instance receives its own one-time copy; there is no live share. | Per-instance (a) |
+| Fan-out branches (`iso run --fanout`) | Each branch is a separate instance with its own disk, subnet, host-key pin, proxy token and egress process; they share only the one host-authored input snapshot, sent as a copy. | Per-instance (a) |
+| Provider APIs, package registries | Not controlled by iso. | Accepted residual risk |
+
 ## Trust zones
 
 | Zone | Trust | Notes |
@@ -93,6 +123,15 @@ cannot forge a row with a line break or pad the real ones off the screen.
 
 ## Taint sources (treat as untrusted)
 
+- **Guest file hashes for an incremental push.** `iso push` asks the guest to
+  `sha256sum` names the host chose (`IncrementalPush`). The answer is parsed
+  strictly and bounded, counts only for names the host asked about, and can
+  only remove a file the host record says it last sent unchanged from the
+  host's own send list. No host path, command or credential depends on it.
+- **Fan-out results.** `iso run --fanout` branch agent and check exit codes,
+  captured output and stage contents are guest-authored. Output goes to
+  owner-only, size-capped logs with controls replaced; review labels every
+  value as guest-reported, and iso never selects or applies a branch itself.
 - **Guest filesystem content pulled to the host.** Every return
   (`Workspace.swift`, `WorkspaceStage*.swift`, `WorkspaceReturn.swift`)
   brings guest-authored file contents, filenames and symlinks toward the host:
@@ -1474,6 +1513,8 @@ Stop and get explicit human confirmation before merging a change that:
 - logs or traces tainted or secret content — that channel becomes an
   exfiltration path;
 - softens any step of the `iso update` verification chain;
+- adds a host service, cache or path reachable from more than one instance
+  (see [Cross-instance isolation](#cross-instance-isolation));
 - widens the host-control boundary — a new host-agent entrypoint or argument,
   a frame field that names a path or command, a durable grant or bearer, or a
   relay destination not taken from native proof.

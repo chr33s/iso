@@ -215,11 +215,16 @@ package enum AuditFacts {
     /// iso's own `--ask`; never the agent's arguments.
     @EncodedNull package private(set) var permissionMode: PermissionMode?
     package let isoVersion: String
+    /// The `iso run --fanout` session and branch this invocation is; absent
+    /// (not null) for every other invocation.
+    package private(set) var fanout: Fanout?
 
     package init(
       command: Command, role: Role, lifecycle: Lifecycle, requestedAgent: String?,
-      requestedInstance: String?, permissionMode: PermissionMode?, isoVersion: String
+      requestedInstance: String?, permissionMode: PermissionMode?, isoVersion: String,
+      fanout: Fanout? = nil
     ) {
+      self.fanout = fanout
       self.command = command
       self.role = role
       self.lifecycle = lifecycle
@@ -229,8 +234,23 @@ package enum AuditFacts {
       self.isoVersion = isoVersion
     }
 
+    package struct Fanout: Codable, Sendable, Equatable {
+      package let sessionID: FanoutSessionID
+      package let branch: FanoutBranchIndex
+
+      package init(sessionID: FanoutSessionID, branch: FanoutBranchIndex) {
+        self.sessionID = sessionID
+        self.branch = branch
+      }
+
+      enum CodingKeys: String, CodingKey {
+        case branch
+        case sessionID = "session_id"
+      }
+    }
+
     enum CodingKeys: String, CodingKey {
-      case command, role, lifecycle
+      case command, role, lifecycle, fanout
       case requestedAgent = "requested_agent"
       case requestedInstance = "requested_instance"
       case permissionMode = "permission_mode"

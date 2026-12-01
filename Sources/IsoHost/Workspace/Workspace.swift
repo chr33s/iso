@@ -239,21 +239,29 @@ package struct WorkspaceTransfer: Sendable {
   /// `tar cf - | ssh … tar xf - -C <guest>`: no staging copy on either side.
   package func tarPipe(
     _ target: SSHTarget, source: String, to guest: GuestPath, excludeGit: Bool,
-    excludes: Bool = true
+    excludes: Bool = true, members: String? = nil
   ) throws {
     diagnostics.log(.info, "Transferring \(source) to guest:\(guest) via tar-pipe")
     var tarArguments = ["cf", "-"] + (excludes ? defaultExcludes.map { "--exclude=\($0)" } : [])
     if excludeGit { tarArguments.append("--exclude=\(gitExclude)") }
-    tarArguments += ["-C", source, "."]
+    if let members {
+      // Exactly the listed entries, each named `./path` so no name reads as
+      // an option, from `source` as the working directory.
+      tarArguments += ["--null", "--no-recursion", "-T", members]
+    } else {
+      tarArguments += ["-C", source, "."]
+    }
     // Stops bsdtar from packing AppleDouble `._*` sidecars for xattrs.
     var tarEnvironment = client.environment
     tarEnvironment["COPYFILE_DISABLE"] = "1"
     let extract = RemoteCommand().literal("tar xf - -C ").arg(guest.rawValue)
     try target.requireHandoff()
     // A transfer takes as long as the data; ssh bounds a dead connection.
+    var producer = request(try tool("tar"), tarArguments, environment: tarEnvironment)
+      .with(deadline: .unbounded)
+    if members != nil { producer.workingDirectory = source }
     let output = try runner.pipeline(
-      request(try tool("tar"), tarArguments, environment: tarEnvironment)
-        .with(deadline: .unbounded),
+      producer,
       request(try client.ssh(), target.sshOptions + [target.address, extract.rendered])
         .with(deadline: .unbounded))
     // The remote side exiting early (disk full, unwritable target) shows up
@@ -386,7 +394,7 @@ package struct WorkspaceTransfer: Sendable {
   /// deleted.
   package func push(
     _ running: AppleBackend.Running, directory: String?, force: Bool,
-    input: WorkspaceInputConfig
+    input: WorkspaceInputConfig, full: Bool = false
   ) throws {
     let state = try Self.stateOrDefault(running.instance, directory: directory, command: "push")
     let source = try Self.hostDirectory(directory, state, command: "push")
@@ -396,15 +404,96 @@ package struct WorkspaceTransfer: Sendable {
     else { throw HostError("Source directory \(source) does not exist") }
     if !force { try checkGuestClean(running.target, state.guestPath) }
     diagnostics.log(.info, "Pushing \(source) -> guest:\(state.guestPath)")
-    let report = try sendSnapshot(
-      running.target, root: source, to: state.guestPath, input: input,
-      budget: InputBudget(input.limits), stateDirectory: running.instance.directory + "/inputs",
-      audit: running.instance)
+    try pushSnapshot(
+      running.target, instance: running.instance, root: source, guest: state.guestPath,
+      input: input, force: force, full: full)
+    diagnostics.log(.info, "Push complete")
+  }
+
+  /// `iso push` after its clean check: one snapshot, sent whole or, after an
+  /// earlier recorded push, only the entries the guest does not verifiably
+  /// hold (docs/workspaces.md#incremental-push). Deletions are unchanged:
+  /// only the tracked files the host deleted.
+  func pushSnapshot(
+    _ target: SSHTarget, instance: Instance, root: String, guest: GuestPath,
+    input: WorkspaceInputConfig, force: Bool, full: Bool
+  ) throws {
+    guard let canonical = canonicalPath(root) else {
+      throw HostError("\(neutralizeControls(root)) does not exist")
+    }
+    let snapshot = try InputSnapshot.capture(
+      root: canonical, input: input, budget: InputBudget(input.limits),
+      stateDirectory: instance.directory + "/inputs")
+    defer { snapshot.remove() }
+    Self.describe(snapshot.report, root: canonical, diagnostics: diagnostics)
+    auditSnapshot(snapshot, instance: instance)
+    let current = snapshot.report.entries.values.sorted {
+      $0.path.utf8.lexicographicallyPrecedes($1.path.utf8)
+    }
+    var previous: PushManifest?
+    do { previous = try PushManifest.load(instance) } catch {
+      diagnostics.warn("Ignoring the recorded push manifest (\(error)); sending everything")
+    }
+    let plan: IncrementalPush.Plan
+    if let reason = IncrementalPush.fullReason(
+      previous: previous, root: canonical, guest: guest, requestedFull: full)
+    {
+      plan = .full(reason: reason)
+    } else {
+      let candidates = IncrementalPush.candidates(current, previous: previous!)
+      plan = IncrementalPush.plan(
+        current, candidates: candidates,
+        guestHashes: guestHashes(target, guest, candidates.map(\.path)))
+    }
+    switch plan {
+    case .full(let reason):
+      diagnostics.log(.info, "Sending the whole snapshot (\(reason))")
+      try tarPipe(target, source: snapshot.tree, to: guest, excludeGit: true, excludes: false)
+    case .partial(let send, let unchanged):
+      diagnostics.log(
+        .info,
+        "Sending \(send.count) of \(current.count) entries; \(unchanged) files are unchanged in the guest"
+      )
+      if !send.isEmpty {
+        let list = snapshot.directory + "/push-members"
+        try AtomicFile.write(
+          Array(send.map { "./" + $0.path + "\0" }.joined().utf8), to: list,
+          mode: .atMost(0o600), parents: .mustExist)
+        try tarPipe(
+          target, source: snapshot.tree, to: guest, excludeGit: false, excludes: false,
+          members: list)
+      }
+    }
+    // Recorded once the guest holds this snapshot; a failed send leaves the
+    // previous record, and the guest's own hashes still decide what to skip.
+    do {
+      try PushManifest(root: canonical, guest: guest.rawValue, entries: current).save(instance)
+    } catch {
+      PushManifest.remove(instance)
+      diagnostics.warn(
+        "Could not record the push manifest (\(error)); the next push sends everything")
+    }
     // A failed removal still records what was sent, so the next push's
     // clean check does not mistake it for guest work.
-    defer { if !force { commitPushedSnapshot(running.target, state.guestPath) } }
-    try removeDeletedTracked(running.target, state.guestPath, report.deletedTracked, force: force)
-    diagnostics.log(.info, "Push complete")
+    defer { if !force { commitPushedSnapshot(target, guest) } }
+    try removeDeletedTracked(target, guest, snapshot.report.deletedTracked, force: force)
+  }
+
+  /// The guest's SHA-256 of each name, for `IncrementalPush`. Untrusted; any
+  /// failure answers nothing, which sends every name.
+  func guestHashes(_ target: SSHTarget, _ guest: GuestPath, _ names: [String]) -> [String: String] {
+    guard !names.isEmpty, let ssh = try? client.ssh(), (try? target.requireHandoff()) != nil
+    else { return [:] }
+    var request = request(
+      ssh, target.sshOptions + [target.address, IncrementalPush.guestHashCommand(guest).rendered])
+    request.input = Array(names.map { $0 + "\0" }.joined().utf8)
+    request.deadline = .after(.seconds(600))
+    request.outputLimit = names.count * 80 + names.reduce(0) { $0 + $1.utf8.count } + 4096
+    guard let output = try? runner.capture(request) else {
+      diagnostics.warn("Could not read guest file hashes; sending every file")
+      return [:]
+    }
+    return IncrementalPush.parseGuestHashes(output.stdout, asked: Set(names))
   }
 
   /// Captures one selected-content snapshot of `root` (INPUT-01) and sends
@@ -421,18 +510,30 @@ package struct WorkspaceTransfer: Sendable {
       wholeRoot: wholeRoot)
     defer { snapshot.remove() }
     Self.describe(snapshot.report, root: root, diagnostics: diagnostics)
-    if let instance {
-      let report = snapshot.report
-      BoundaryAudit.record(
-        instance,
-        .inputSnapshot(
-          snapshotID: snapshot.id, selected: report.selected, bytes: report.bytes,
-          secretsOmitted: report.secrets.count,
-          otherOmitted: report.excluded.count + report.links.count + report.unsupported.count,
-          deletedTracked: report.deletedTracked.count), diagnostics: diagnostics)
-    }
+    if let instance { auditSnapshot(snapshot, instance: instance) }
     try tarPipe(target, source: snapshot.tree, to: guest, excludeGit: true, excludes: false)
     return snapshot.report
+  }
+
+  func auditSnapshot(_ snapshot: InputSnapshot, instance: Instance) {
+    let report = snapshot.report
+    BoundaryAudit.record(
+      instance,
+      .inputSnapshot(
+        snapshotID: snapshot.id, selected: report.selected, bytes: report.bytes,
+        secretsOmitted: report.secrets.count,
+        otherOmitted: report.excluded.count + report.links.count + report.unsupported.count,
+        deletedTracked: report.deletedTracked.count), diagnostics: diagnostics)
+  }
+
+  /// Sends an already captured input (`iso run --fanout`) the way
+  /// `sendSnapshot` sends a fresh one. The caller keeps and later removes it.
+  package func sendShared(
+    _ target: SSHTarget, _ shared: SharedWorkspaceInput, to guest: GuestPath,
+    audit instance: Instance
+  ) throws {
+    auditSnapshot(shared.snapshot, instance: instance)
+    try tarPipe(target, source: shared.snapshot.tree, to: guest, excludeGit: true, excludes: false)
   }
 
   /// Names only, never contents.

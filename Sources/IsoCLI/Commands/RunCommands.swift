@@ -19,6 +19,12 @@ struct RunCommand: ParsableCommand {
 
       `iso host run` is different: it runs a plain command (not an agent) in a
       disposable VM on an enrolled host and collects ~/iso-results.
+
+      `--fanout N` runs the same headless task in N disposable branches from one
+      workspace snapshot, stages each branch's result, and stops: review with
+      `iso fanout review`, apply one branch with `iso fanout apply`. The prompt
+      goes after `--`; with `--check`, the guest check command comes first:
+      `iso run claude --fanout 3 --check -- npm test -- "fix the flaky test"`.
       """)
 
   @OptionGroup var global: GlobalOptions
@@ -48,6 +54,14 @@ struct RunCommand: ParsableCommand {
   @Flag(help: "Authorize image preparation, which uses the host network and no project credentials")
   var prepare = false
   @OptionGroup var egressOptions: EgressOptions
+  @Option(
+    help: ArgumentHelp(
+      "Run N disposable branches of one headless task (2 to run.fanout.max)", valueName: "N"))
+  var fanout: Int?
+  @Flag(
+    help:
+      "With --fanout, run a guest check after each agent: `--check -- CMD... -- AGENT_ARGS...`")
+  var check = false
   @Argument(
     parsing: .postTerminator,
     help: "Arguments forwarded to the agent, unchanged. Put them after `--`."
@@ -62,6 +76,24 @@ struct RunCommand: ParsableCommand {
       throw UsageError("the argument '--image' cannot be used with '--profile'")
     }
     _ = try AgentDefinitionID(agent)
+    if fanout != nil {
+      if name != nil { throw UsageError("--fanout names its own branch instances; omit --name") }
+      if remove { throw UsageError("--fanout branches are always disposable; omit --rm") }
+      if ask { throw UsageError("--fanout runs agents headless, so --ask cannot prompt") }
+      if check && Self.splitCheck(args) == nil {
+        throw UsageError(
+          "--check needs a command and the agent arguments: `--check -- CMD... -- AGENT_ARGS...`")
+      }
+    } else if check {
+      throw UsageError("--check requires --fanout")
+    }
+  }
+
+  /// `CMD... -- AGENT_ARGS...` after the terminator: the first `--` ends the
+  /// check command. Both stay argv arrays; nothing is shell-parsed.
+  static func splitCheck(_ args: [String]) -> (check: [String], agent: [String])? {
+    guard let separator = args.firstIndex(of: "--"), separator > 0 else { return nil }
+    return (Array(args[..<separator]), Array(args[(separator + 1)...]))
   }
 
   var profiles: [String] { profile.flatMap { $0 } }
@@ -78,6 +110,9 @@ struct RunCommand: ParsableCommand {
         global,
         override: { try applyEgressOverride($0, egressOptions) },
         intent: loadIntent)
+      if let fanout {
+        return try runFanout(context, count: fanout)
+      }
       // A dry run creates no audit state.
       let audit =
         dryRun
@@ -98,6 +133,101 @@ struct RunCommand: ParsableCommand {
       } else {
         try flow.execute(confirmPreparation: TerminalPrompt.confirm, report: flow.render)
       }
+    }
+  }
+}
+
+extension RunCommand {
+  func runFanout(_ context: CommandContext, count: Int) throws {
+    let split = check ? Self.splitCheck(args)! : (check: [String](), agent: args)
+    let requested = agent
+    let run = RunWorkflow(
+      lifecycle: ProjectLifecycle(context, noGitHub: false), agent: try AgentDefinitionID(agent),
+      workspace: workspace, name: nil, image: image, profiles: profiles, remove: true, ask: false,
+      prepare: prepare, forwarded: split.agent, configPath: global.config)
+    let flow = FanoutWorkflow(
+      run: run, count: count, check: check ? split.check : nil,
+      beginAudit: { session, branch in
+        // A dry run creates no audit state.
+        dryRun
+          ? nil
+          : context.beginAudit(
+            .init(
+              command: .run, role: .managed, lifecycle: .disposable, requestedAgent: requested,
+              requestedInstance: nil, permissionMode: .bypass, isoVersion: IsoVersion.string,
+              fanout: .init(sessionID: session, branch: branch)))
+      })
+    do {
+      if dryRun {
+        try previewFanout(flow, context: context)
+      } else {
+        let record = try flow.execute(
+          confirmPreparation: TerminalPrompt.confirm, report: { renderFanout($0, context) })
+        context.output.out(record.sessionID.rawValue)
+        guard record.branches.contains(where: { $0.state.stageID != nil }) else {
+          throw HostError(
+            "No branch produced a stage; see `iso fanout status \(record.sessionID)`.")
+        }
+      }
+    } catch let usage as FanoutUsageError {
+      throw UsageError(usage.description)
+    }
+  }
+
+  func previewFanout(_ flow: FanoutWorkflow, context: CommandContext) throws {
+    let (planned, admission) = try flow.preflight()
+    let directory = try flow.run.projectDirectory()
+    let project = Instance.sanitizedBasename((directory as NSString).lastPathComponent)
+    let instances = (1...flow.count).map { "\(project)-fo<session>-b\($0)" }
+    if json {
+      try context.output.writeJSON(
+        FanoutPreview(
+          agent: planned.definition.id.rawValue, adapter: planned.adapter.id.rawValue,
+          image: planned.environment.image.rawValue, workspace: directory, instances: instances,
+          check: flow.check != nil, admission: admission))
+      return
+    }
+    context.output.error(
+      "Fan-out: \(flow.count) headless \(planned.definition.id) branch(es) on image \(planned.environment.image)"
+    )
+    for name in instances { context.output.error("  \(name)") }
+    if let check = flow.check {
+      context.output.error(
+        "  check: \(neutralizeControls(check.map(shellEscape).joined(separator: " ")))")
+    }
+    admission.lines.forEach(context.output.error)
+    context.output.error(
+      "Preview only. No VM, snapshot, image build, credential, or update check was performed.")
+  }
+
+  func renderFanout(_ event: FanoutWorkflow.Event, _ context: CommandContext) {
+    switch event {
+    case .admission(let admission): admission.lines.forEach(context.output.error)
+    case .started(let record):
+      context.output.error(
+        "Fan-out session \(record.sessionID): \(record.branches.count) branches of \(record.agent)")
+    case .booted(let branch):
+      context.output.error("  b\(branch.index): '\(branch.instance)' started")
+    case .failed(let branch):
+      context.output.error(
+        "  b\(branch.index): \(branch.state.label)\(branch.detail.map { " — \($0)" } ?? "")")
+    case .launched(let count):
+      context.output.error(
+        "Running \(count) agent(s) headless; output goes to `iso fanout logs`. Ctrl-C stops them and keeps the instances."
+      )
+    case .finished(let branch):
+      let agent = branch.agentExit.map { " agent exit \($0)*" } ?? ""
+      let check = branch.checkExit.map { ", check exit \($0)*" } ?? ""
+      context.output.error("  b\(branch.index): \(branch.state.label)\(agent)\(check)")
+    case .interrupted(let record):
+      context.output.error(
+        "Interrupted. Session \(record.sessionID) kept its instances and stages; remove them with `iso fanout cleanup \(record.sessionID)`."
+      )
+    case .completed(let record):
+      context.output.error("* reported by the guest; advisory.")
+      context.output.error(
+        "Review with `iso fanout review \(record.sessionID)`, apply one branch with `iso fanout apply \(record.sessionID) --branch K --stage-id ID`, then `iso fanout cleanup \(record.sessionID)`."
+      )
     }
   }
 }
@@ -128,7 +258,7 @@ struct RunCleanup: ParsableCommand {
 
   @OptionGroup var global: GlobalOptions
   @Flag(name: .customLong("dry-run"), help: "Show what would be destroyed") var dryRun = false
-  @Option(help: "Session id to reconcile") var session: String?
+  @Option(help: "Run session id, or a fan-out session id, to reconcile") var session: String?
 
   func validate() throws {
     if session == nil && !dryRun {
@@ -148,6 +278,18 @@ struct RunCleanup: ParsableCommand {
           context.output.out(
             "\(record.sessionID) \(record.state.rawValue) \(RunWorkflow.describe(decision))")
         }
+        for record in try FanoutStore.list(context.config) {
+          context.output.out(
+            "fanout \(record.sessionID) \(record.branches.count) branches: `iso run-cleanup --session \(record.sessionID)` or `iso fanout cleanup \(record.sessionID)`"
+          )
+        }
+        return
+      }
+      // A fan-out session id reconciles each branch through its run session.
+      if let fanout = try? FanoutSessionID(session ?? "") {
+        let sessions = FanoutSessions(lifecycle: ProjectLifecycle(context, noGitHub: true))
+        let results = try sessions.reconcile(fanout, dryRun: dryRun)
+        try FanoutCleanup.report(results, record: nil, context: context)
         return
       }
       let id = try RunSessionID(session ?? "")

@@ -871,3 +871,27 @@ private func uncommentedTemplateMember(_ marker: String) throws -> String {
   #expect(ProxyProvider.route(forVariable: "GEMINI_API_KEY")! == (.google, .googAPIKey))
   #expect(ProxyProvider.route(forVariable: "GOOGLE_API_KEY") == nil)
 }
+
+// MARK: - run.fanout
+
+@Test func runFanoutDefaultsAndOverrides() throws {
+  let defaults = try load("{}")
+  #expect(defaults.run.fanout == .defaults)
+  #expect(defaults.run.fanout.max == 4)
+  #expect(defaults.run.fanout.reserve == FanoutReserve(memoryMiB: 4096, vcpus: 2, diskGiB: 20))
+  let custom = try load(
+    #"{"run": {"fanout": {"max": 8, "reserve": {"mem_size_mib": 0, "disk_gib": 50}}}}"#)
+  #expect(custom.run.fanout.max == 8)
+  #expect(custom.run.fanout.reserve == FanoutReserve(memoryMiB: 0, vcpus: 2, diskGiB: 50))
+}
+
+@Test func runFanoutRejectsOutOfRangeAndUnknownFields() {
+  for max in [0, 1, 17] {
+    let error = fieldError(#"{"run": {"fanout": {"max": \#(max)}}}"#)
+    #expect(error?.field == "run.fanout.max")
+  }
+  #expect(fieldError(#"{"run": {"fanout": {"maximum": 3}}}"#) != nil)
+  #expect(fieldError(#"{"run": {"other": {}}}"#) != nil)
+  #expect(fieldError(#"{"run": {"fanout": {"reserve": {"cpus": 1}}}}"#) != nil)
+  #expect(fieldError(#"{"run": {"fanout": {"reserve": {"vcpu_count": -1}}}}"#) != nil)
+}

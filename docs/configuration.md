@@ -36,6 +36,7 @@ after hand edits.
 | `github` | string or object | unset (treated as `"off"`) | GitHub authentication strategy. See [GitHub auth](#github-auth). |
 | `security` | object | unset | `{"preset": "networked" | "provider-only" | "offline", "revoked_grant_ids": [...]}`, both members optional. `preset` sets defaults for the hardening settings; see [security presets](#security-presets). `revoked_grant_ids` lists saved instance grants to withdraw, by the 16-lowercase-hex IDs `iso policy effective` shows; duplicates are rejected, and an ID no instance records only draws a warning. See [`iso policy effective`](commands.md#policy-effective). |
 | `limits` | object | unset | Host-enforced budgets. See [limits](#limits). |
+| `run` | object | `{"fanout": {"max": 4, ...}}` | `iso run` settings: fan-out branch limit and admission reserve. See [run](#run). |
 | `computer_use` | object | unset (off) | macOS guests and Linux [desktop images](images-and-profiles.md#linux-desktop-images): `{"guest_access": true, "guest_frame_rate": 4}` lets an agent in the guest drive its own display. See [computer_use](#computer_use). |
 | `coreai` | object | unset (off) | Experimental, macOS guests only: paravirtualized Core AI accelerators. Weakens the host. See [coreai](#coreai). |
 | `policy` | object | unset | Default-deny authorization over provider credential use, proxied requests and staged workspace applies, with request-admission limits and inline approvals. `null` is an error; fixed per VM boot. See [`policy.md`](policy.md). |
@@ -816,6 +817,30 @@ begins a new session. Unknown `limits` members are rejected.
 
 Host-side logs are already bounded without a setting: the guest console log
 restarts after 8 MiB, and the owner log holds only the runtime's own lines.
+
+## `run`
+
+```jsonc
+{
+  "run": {
+    "fanout": {
+      "max": 4,
+      "reserve": { "mem_size_mib": 4096, "vcpu_count": 2, "disk_gib": 20 }
+    }
+  }
+}
+```
+
+Settings for [`iso run --fanout N`](commands.md#run). `fanout.max` (2 to 16,
+default 4) is the largest N accepted. Before the first branch boots, admission
+compares N × the configured VM size (`vm.mem_size_mib`, `vm.vcpu_count`, and
+`vm.template_size_gib` as disk headroom for each clone) with the Mac's physical
+memory and CPU count and the free space of the data directory's volume, minus
+what running VMs hold in their leases (`~/.iso/run/leases`) and minus
+`fanout.reserve`. Every reserve member defaults as shown and may be 0. A
+request that does not fit on every resource is refused whole, with the numbers
+and the largest N that fits; there is no partial admission. Unknown members
+are rejected.
 
 ## `computer_use`
 

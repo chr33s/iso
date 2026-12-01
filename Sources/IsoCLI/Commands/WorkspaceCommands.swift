@@ -37,6 +37,8 @@ struct Push: ParsableCommand {
     completion: .directory)
   var dir: String?
   @Flag(help: "Overwrite guest changes without confirmation") var force = false
+  @Flag(help: "Send the whole snapshot, even files the guest already holds unchanged")
+  var full = false
   @Flag(help: ArgumentHelp(DeprecatedExcludeGit.help)) var excludeGit = false
 
   func run() throws {
@@ -45,7 +47,7 @@ struct Push: ParsableCommand {
       let running = try context.backend.resolveRunning(name, instances: try context.listInstances())
       DeprecatedExcludeGit.warn(excludeGit, context.diagnostics)
       try context.transfer.push(
-        running, directory: dir, force: force, input: context.config.workspaceInput)
+        running, directory: dir, force: force, input: context.config.workspaceInput, full: full)
     }
   }
 }

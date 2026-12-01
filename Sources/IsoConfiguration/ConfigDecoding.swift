@@ -260,7 +260,7 @@ enum ConfigDecoder {
       "data_dir", "vm", "ssh_port", "github", "setup", "claude", "codex", "antigravity", "proxy",
       "guest_env", "profiles", "post_start", "forward_ports", "updates", "apple_container",
       "workspace", "egress", "egress_filter", "limits", "security", "editor", "execution",
-      "policy", "network", "computer_use", "coreai",
+      "policy", "network", "computer_use", "coreai", "run",
     ])
     let defaultDataDir = HostPath(expanding: "~/.iso", home: env.home ?? ".")
     let dataDir = try r.defaulted("data_dir", defaultDataDir) { v, p throws(FieldError) in
@@ -408,12 +408,49 @@ enum ConfigDecoder {
       workspaceInput: try workspaceInput(r),
       revokedGrantIDs: revoked,
       computerUse: try r.defaulted("computer_use", .off, computerUse),
-      coreAI: try r.defaulted("coreai", nil, coreAI))
+      coreAI: try r.defaulted("coreai", nil, coreAI),
+      run: try r.defaulted("run", .defaults, run))
     try requirePolicyCombinations(config)
     if let conflict = config.transportConflict {
       throw FieldError([.key("network"), .key("transport")], conflict)
     }
     return config
+  }
+
+  static func run(_ value: JSONValue, _ path: [JSONPathComponent]) throws(FieldError)
+    -> RunConfig
+  {
+    let r = try ObjectReader(value, at: path)
+    try r.rejectUnknown(allowing: ["fanout"])
+    return RunConfig(
+      fanout: try r.defaulted("fanout", .defaults) { v, p throws(FieldError) in
+        let f = try ObjectReader(v, at: p)
+        try f.rejectUnknown(allowing: ["max", "reserve"])
+        let defaults = FanoutConfig.defaults
+        let max = try f.defaulted("max", defaults.max) { v, p throws(FieldError) in
+          let value = try Parse.unsigned(v, p, as: UInt8.self)
+          guard (2...FanoutConfig.maxCeiling).contains(value) else {
+            throw FieldError(p, "expected 2 to \(FanoutConfig.maxCeiling)")
+          }
+          return value
+        }
+        let reserve = try f.defaulted("reserve", defaults.reserve) { v, p throws(FieldError) in
+          let s = try ObjectReader(v, at: p)
+          try s.rejectUnknown(allowing: ["mem_size_mib", "vcpu_count", "disk_gib"])
+          let base = FanoutReserve.defaults
+          return FanoutReserve(
+            memoryMiB: try s.defaulted("mem_size_mib", base.memoryMiB) { v, p throws(FieldError) in
+              try Parse.unsigned(v, p, as: UInt32.self)
+            },
+            vcpus: try s.defaulted("vcpu_count", base.vcpus) { v, p throws(FieldError) in
+              try Parse.unsigned(v, p, as: UInt32.self)
+            },
+            diskGiB: try s.defaulted("disk_gib", base.diskGiB) { v, p throws(FieldError) in
+              try Parse.unsigned(v, p, as: UInt32.self)
+            })
+        }
+        return FanoutConfig(max: max, reserve: reserve)
+      })
   }
 
   static func editor(_ value: JSONValue, _ path: [JSONPathComponent]) throws(FieldError)

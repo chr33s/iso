@@ -529,6 +529,10 @@ iso run <agent> [--workspace DIR] [--name NAME]
         [--egress MODE] [--allow-host HOST]...
         [--prepare] [--rm] [--ask] [--dry-run] [--json]
         [-- AGENT_ARGS...]
+
+iso run <agent> --fanout N [--image NAME | --profile LIST]
+        [--egress MODE] [--allow-host HOST]... [--prepare]
+        [--check -- CMD...] [--dry-run] [--json] -- AGENT_ARGS...
 ```
 
 | Flag | Description |
@@ -546,6 +550,41 @@ iso run <agent> [--workspace DIR] [--name NAME]
 | `--dry-run` | Print the prospective launch. Does not start a VM, build an image, resolve a credential, or check for updates |
 | `--json` | With `--dry-run`, emit a versioned preview on stdout |
 | `-- AGENT_ARGS` | Arguments forwarded to the agent, unchanged: every token after the first `--` (including `--ask` or another `--`) belongs to the agent. They are not interpreted by a host shell |
+| `--fanout <N>` | Run N disposable branches of one headless task (2 to [`run.fanout.max`](configuration.md#run)). Mutually exclusive with `--name`, `--rm` and `--ask`. See [fan-out runs](#fan-out-runs) |
+| `--check` | With `--fanout`, run a guest command in each branch after its agent exits. The tokens after the first `--` up to the second `--` are the check command; the rest are the agent's |
+
+#### Fan-out runs
+
+`--fanout N` runs the same task in N disposable branches and stops at review:
+
+1. The agent must declare a headless mode, and `AGENT_ARGS` must carry the
+   prompt: Claude runs as `claude -p`, Codex as `codex exec`, and an installed
+   definition with adapter `none` only when it declares `launch.terminal:
+   "never"`. Antigravity declares none. Any other request is a usage error
+   (exit 2) before anything starts.
+2. Admission (see [`run.fanout`](configuration.md#run)) refuses the whole run
+   when N branches do not fit.
+3. One immutable snapshot of the workspace is captured, with the same input
+   rules as `iso push`; every branch receives exactly those bytes.
+4. Each branch `<project>-fo<SESSION>-b<K>` is a disposable instance with its
+   own copy-on-write disk, subnet, SSH host-key pin, proxy capability token and
+   egress process. Branches boot in turn; one failing never stops the others.
+5. The agents then run concurrently with no terminal. Their output, and the
+   check's, goes to bounded host logs (4 MiB each, control characters
+   replaced) under the session; `iso fanout logs` shows it.
+6. When an agent exits, the check runs; each branch's workspace is then
+   staged through the ordinary [staged pull](workspaces.md#pulling-guest-to-host).
+
+The command prints the session id on stdout and exits 1 when no branch produced a stage. Nothing is applied. Ctrl-C or a
+closed terminal stops every agent and keeps the instances and any stages.
+Each branch is an ordinary audited `run` invocation that also records its
+fan-out session and branch ([audit](audit.md)).
+
+```
+iso run claude --fanout 3 -- "make the flaky test deterministic"
+iso run codex --fanout 2 --check -- make test -- "fix the failing parser test"
+iso run claude --fanout 4 --dry-run --json -- "refactor the cache"
+```
 
 Filtered egress has partial local VM evidence, not full qualification (see [testing](testing.md#local-filtered-vm-evidence-partial)). Definition network hints are shown and are not grants. `iso claude` and `iso codex` keep their existing behavior. A disposable instance is not adopted by a later `iso up`.
 
@@ -560,10 +599,38 @@ iso run codex --workspace ./service --dry-run --json
 
 Reconcile an abandoned disposable run. Deletes an instance only when the session record, owner, marker, and sandbox id agree. A pending staged pull is retained.
 
+Given a fan-out session id, it stops any agent still running and reconciles each branch the same way, so a branch with a stage is kept; `iso fanout cleanup` discards stages. `--dry-run` also lists fan-out sessions.
+
 ```
 iso run-cleanup --dry-run
 iso run-cleanup --session <ID>
 ```
+
+### `fanout`
+
+Inspect, review, apply and clean up [`iso run --fanout`](#fan-out-runs)
+sessions. Agent and check exit codes, change counts and diffs are written by
+the guest: a prompt-injected agent can rewrite the tests `--check` runs or
+forge their output. Output marks them as guest-reported and advisory, and iso
+never picks a branch.
+
+```
+iso fanout list
+iso fanout status  <SESSION> [--json]
+iso fanout logs    <SESSION> --branch K [--follow]
+iso fanout review  <SESSION> [--stat] [--branch K]
+iso fanout apply   <SESSION> --branch K --stage-id ID [--approve-sensitive PATH]...
+iso fanout cleanup <SESSION> [--keep K]
+```
+
+| Subcommand | Description |
+|------------|-------------|
+| `list` | Sessions, newest first, with each branch's state |
+| `status` | Branch states (`pending`, `booting`, `running`, `exited(code)`, `checked(code)`, `staged(id)`, `applied(id)`, `failed(reason)`, `destroyed`); a failure keeps its reason: `admission`, `boot`, `bootstrap`, `agent`, `stage` or `interrupted`. `--json` emits `{"schema_version":1,"kind":"fanout_status","session":{...}}` |
+| `logs` | A branch's captured agent output, then its check output. `--follow` prints new lines until the branch leaves `running` |
+| `review` | Stages every branch not yet staged whose instance is running, then prints one row per branch: state, agent and check exit codes, files added, modified and type-changed, text line counts, and whether the stage holds execution-sensitive entries. `--stat` adds each branch's change list; `--branch K` adds that branch's full text diffs |
+| `apply` | Applies branch K's stage through the same installer as `iso pull --apply --stage-id`: the same workspace policy, approval prompt and `--approve-sensitive` rules. The stage id must be the one review showed. A session applies one branch; a second apply is refused |
+| `cleanup` | Discards unapplied stages and destroys every branch instance through its run session's identity checks. `--keep K` keeps branch K as an ordinary named instance for manual follow-up. The session record and logs are removed once no branch remains |
 
 ### `agent list`
 
@@ -743,11 +810,16 @@ iso push [NAME] [FLAGS]
 | `NAME` | Instance name (required if multiple instances exist) |
 | `--dir <dir>` | Local directory to push (defaults to the workspace host path) |
 | `--force` | Overwrite guest changes without confirmation |
+| `--full` | Send the whole snapshot even when the guest already holds files unchanged |
 | `--exclude-git` | Deprecated, no effect: a push never sends `.git` |
+
+After an earlier push of the same directory, a push sends only the entries the
+guest does not verifiably hold ([incremental push](workspaces.md#incremental-push)).
 
 ```
 iso push
 iso push my-project --dir ./src --force
+iso push my-project --full
 ```
 
 ### `pull`
