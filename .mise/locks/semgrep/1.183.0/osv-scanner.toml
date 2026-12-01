@@ -1,0 +1,54 @@
+# Advisories against semgrep's own hard pins in this uv.lock. Every semgrep
+# release through 1.187.0 requires mcp==1.29.0, opentelemetry-api~=1.37.0 and
+# wcmatch~=8.3, and mise cannot override them without dropping this lock.
+# Semgrep runs only `mise run semgrep` (rule tests and a scan of our Swift
+# sources, --metrics=off) locally and in the CI semgrep job. Re-check at each
+# semgrep bump; a new pin directory starts without this file. OSV-Scanner reads
+# this file for lockfiles in this directory only.
+
+# mcp: HTTP client/server transports, OAuth and $ref fetching. The task never
+# starts `semgrep mcp` or connects to an MCP server.
+[[IgnoredVulns]]
+id = "GHSA-5h93-6whr-6q8j"
+ignoreUntil = 2027-03-01
+reason = "mcp HTTP client transport; semgrep's MCP client/server is never run"
+
+[[IgnoredVulns]]
+id = "GHSA-84m7-p3x7-pcfv"
+ignoreUntil = 2027-03-01
+reason = "mcp StreamableHTTP server sessions; semgrep's MCP server is never run"
+
+[[IgnoredVulns]]
+id = "GHSA-qx49-fqc8-xw99"
+ignoreUntil = 2027-03-01
+reason = "mcp OAuth client; semgrep's MCP client is never run"
+
+[[IgnoredVulns]]
+id = "GHSA-rwrf-2pqf-9j8j"
+ignoreUntil = 2027-03-01
+reason = "mcp client $ref fetching; semgrep's MCP client is never run"
+
+[[IgnoredVulns]]
+id = "GHSA-w4fh-qvv9-3v23"
+ignoreUntil = 2027-03-01
+reason = "mcp server bearer-token auth; semgrep's MCP server is never run"
+
+# opentelemetry-api: parsing of untrusted W3C tracestate headers. Semgrep
+# receives no HTTP requests and never parses a tracestate; it builds its only
+# traceparent from its own environment variables.
+[[IgnoredVulns]]
+id = "GHSA-mf5v-w3w3-f6cg"
+ignoreUntil = 2027-03-01
+reason = "tracestate parsing; semgrep never parses an inbound tracestate"
+
+[[IgnoredVulns]]
+id = "GHSA-xcq7-p3pf-p88h"
+ignoreUntil = 2027-03-01
+reason = "tracestate parsing; semgrep never parses an inbound tracestate"
+
+# wcmatch: polynomial-time matching of untrusted names. Semgrep matches this
+# repository's own paths; a crafted path can at most slow the lint job.
+[[IgnoredVulns]]
+id = "GHSA-53pm-wgxf-c6qf"
+ignoreUntil = 2027-03-01
+reason = "ReDoS on repository paths; worst case is a slow semgrep lint job"
