@@ -1,7 +1,8 @@
 import IsoProxyCore
 
 /// `Capability` decoding and the request authentication check. Only the exact
-/// 64-character lowercase hex token, as `Bearer` or `x-api-key`, authorizes.
+/// 64-character lowercase hex token, as `Bearer`, `x-api-key` or
+/// `x-goog-api-key`, authorizes.
 public enum ProxyCapabilityHarness {
   static let token = String(repeating: "0f", count: 32)
   static let capability = try! Capability(token)
@@ -21,11 +22,13 @@ public enum ProxyCapabilityHarness {
     let headers = headerLines(bytes).map { Header($0.0, $0.1) }
     let authorization = headers.filter { $0.name.lowercased() == "authorization" }
     let apiKeys = headers.filter { $0.name.lowercased() == "x-api-key" }
+    let googKeys = headers.filter { $0.name.lowercased() == "x-goog-api-key" }
     let expected =
-      authorization.count <= 1 && apiKeys.count <= 1
-      && !(authorization.isEmpty && apiKeys.isEmpty)
+      authorization.count <= 1 && apiKeys.count <= 1 && googKeys.count <= 1
+      && !(authorization.isEmpty && apiKeys.isEmpty && googKeys.isEmpty)
       && authorization.allSatisfy { $0.value == "Bearer " + token }
       && apiKeys.allSatisfy { $0.value == token }
+      && googKeys.allSatisfy { $0.value == token }
     require(capability.authorizes(headers) == expected, "authorization matches the oracle")
   }
 }
