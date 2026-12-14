@@ -100,8 +100,9 @@ the secret store (`<data_dir>/secrets/`) and unrelated files remain. Workspace c
 user aliases with the same name are refused. Paths may contain spaces but not quote or control characters.
 
 Host records require the current schema and backend identity. Machine sidecars
-also require an explicit `lifecycle` (`reusable` or `disposable`); unknown or
-missing values are refused. A macOS instance's sidecar adds
+also require an explicit `lifecycle` (`reusable`, `disposable`, or `kept` for
+a fan-out branch `iso fanout cleanup --keep` handed over); unknown or missing
+values are refused. A macOS instance's sidecar adds
 `guest_os: "macos"`; Linux sidecars omit it. A fresh installation does not adopt older state.
 
 Fork macOS releases use this backend and include `iso-sandbox` beside `iso`.

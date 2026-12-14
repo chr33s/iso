@@ -559,7 +559,8 @@ The companion closes grants and sockets after two seconds without a valid renewa
 ### 9.4 State contracts
 
 The initial public distribution uses one current machine-sidecar format: schema
-version 2 with a required `lifecycle` of `reusable` or `disposable`. Its owner,
+version 2 with a required `lifecycle` of `reusable` or `disposable` (and,
+since fan-out, `kept` for a branch handed over as an ordinary instance). Its owner,
 backend and machine identities must agree. Lifecycle journals require operation
 identities wherever reconciliation relies on them. There are no readers for
 unreleased feature-version records or journals missing those identities.[^C10]
