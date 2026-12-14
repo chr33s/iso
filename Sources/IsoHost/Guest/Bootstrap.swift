@@ -150,9 +150,12 @@ package struct AgentBootstrap: Sendable {
     let withheld = withheldVariables(proxied: proxied, policyEnforced: policyEnforced)
     var env = EnvForward()
 
-    for (variable, section, agent) in [
-      ("ANTHROPIC_API_KEY", "claude", config.claude), ("OPENAI_API_KEY", "codex", config.codex),
-      ("GEMINI_API_KEY", "antigravity", config.antigravity),
+    // A host GEMINI_API_KEY is never used on its own (docs/configuration.md):
+    // only `antigravity.api_key` or an `env_forward` entry sends it.
+    for (variable, section, agent, hostFallback) in [
+      ("ANTHROPIC_API_KEY", "claude", config.claude, true),
+      ("OPENAI_API_KEY", "codex", config.codex, true),
+      ("GEMINI_API_KEY", "antigravity", config.antigravity, false),
     ] {
       if let reason = withheld[variable] {
         diagnostics.debug("\(reason): not forwarding \(variable) into the guest")
@@ -160,7 +163,7 @@ package struct AgentBootstrap: Sendable {
         do { env.set(variable, try resolver.resolve(key)) } catch {
           throw ContextError("Failed to resolve \(section).api_key", cause: error)
         }
-      } else if let key = environment[variable] {
+      } else if hostFallback, let key = environment[variable] {
         env.set(variable, Secret(key))
       }
     }

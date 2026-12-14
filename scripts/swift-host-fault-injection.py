@@ -24,6 +24,11 @@ FAULTS = [
     ("gemini-key-withheld", "Sources/IsoConfiguration/IsoConfig.swift",
      '    case .google: [("GEMINI_API_KEY", .googAPIKey)]', '    case .google: []',
      "geminiKeyIsWithheldWhenProxiedAndReplacedByTheCapability"),
+    # A host GEMINI_API_KEY reaches the guest only when configured.
+    ("gemini-host-key-not-fallback", "Sources/IsoHost/Guest/Bootstrap.swift",
+     '      ("GEMINI_API_KEY", "antigravity", config.antigravity, false),',
+     '      ("GEMINI_API_KEY", "antigravity", config.antigravity, true),',
+     "aHostGeminiKeyIsForwardedOnlyWhenConfigured"),
     ("raw-forward-skips-proxied", "Sources/IsoHost/Guest/Bootstrap.swift",
      "    ProxyProvider.allCases.filter { !proxied.contains($0) }.flatMap(\\.recognizedVariables)",
      "    ProxyProvider.allCases.filter { _ in true }.flatMap(\\.recognizedVariables)",

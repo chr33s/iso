@@ -1388,3 +1388,25 @@ extension GuestEnvState {
     }
   }
 }
+
+@Test func aHostGeminiKeyIsForwardedOnlyWhenConfigured() throws {
+  let guest = try FakeGuest()
+  defer { guest.remove() }
+  func forwarded(_ body: String) throws -> Bool {
+    let config = try testConfig(body)
+    let resolver = CredentialResolver(environment: guest.environment)
+    let agents = AgentBootstrap(
+      config: config, client: guest.client,
+      environment: ["GEMINI_API_KEY": "host-gemini", "ANTHROPIC_API_KEY": "host-ant"], home: nil,
+      resolver: resolver, proxies: guest.proxies(resolver), github: NoGitHub(),
+      diagnostics: guest.sink.diagnostics)
+    let env = try agents.prepareEnvForwarding(repo: nil, suppressing: [])
+    // The Anthropic host fallback is unchanged, so the config is not withholding keys.
+    #expect(env.contains("ANTHROPIC_API_KEY"))
+    return env.contains("GEMINI_API_KEY")
+  }
+  #expect(try !forwarded(""))
+  #expect(try !forwarded(#""antigravity": {}"#))
+  #expect(try forwarded(#""antigravity": {"env_forward": ["GEMINI_API_KEY"]}"#))
+  #expect(try forwarded(#""antigravity": {"api_key": "cmd:printf configured"}"#))
+}
