@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 
 @testable import IsoCICore
@@ -136,6 +137,9 @@ import Testing
     var toController: [Int32] = [0, 0]
     var toChild: [Int32] = [0, 0]
     #expect(pipe(&toController) == 0 && pipe(&toChild) == 0)
+    // The test process does not ignore SIGPIPE: a write after its reader
+    // closed must fail, not end every test in the process.
+    for fd in [toController[1], toChild[1]] { _ = fcntl(fd, F_SETNOSIGPIPE, 1) }
     // Child side: writes requests to the controller, reads replies.
     let childChannel = DataPlaneChannel(input: toChild[0], output: toController[1])
     let pending = DataPlanePendingCalls()
@@ -146,17 +150,20 @@ import Testing
     // Controller side: answers requests through the broker.
     let controllerChannel = DataPlaneChannel(input: toController[0], output: toChild[1])
     let broker = harness.broker
+    let replies = Mutex<[Task<Void, Never>]>([])
+    let controllerClosed = Mutex(false)
     controllerChannel.startReading(
       onFrame: { frame in
         guard case .request(let id, let allocation, let call) = frame else { return }
-        Task {
+        let reply = Task {
           let result: Result<JSONValue, CIError>
           do throws(CIError) { result = .success(try await broker.call(allocation, call)) } catch {
             result = .failure(error)
           }
           try? controllerChannel.send(.reply(id: id, result: result))
         }
-      }, onClose: { _ in })
+        replies.withLock { $0.append(reply) }
+      }, onClose: { _ in controllerClosed.withLock { $0 = true } })
     let backend = ChannelBackend(channel: childChannel, pending: pending)
     let opened = try await backend.call(allocation, .openSnapshot(snapshot))
     #expect(opened["file"]?.stringValue.map(DataPlaneWire.isFileName) == true)
@@ -174,7 +181,18 @@ import Testing
     await #expect(throws: CIError.self) {
       try await backend.call(allocation, .openSnapshot(snapshot))
     }
-    for fd in toController + toChild { close(fd) }
+    // A request sent before the child saw the malformed frame is still being
+    // answered; closing now would let that reply write to a descriptor number
+    // another test has reused. Stop requests, let the controller drain them,
+    // wait for every reply, then close.
+    close(toController[1])
+    let drained = ContinuousClock.now + .seconds(10)
+    while !controllerClosed.withLock({ $0 }), ContinuousClock.now < drained {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(controllerClosed.withLock { $0 })
+    for reply in replies.withLock({ $0 }) { await reply.value }
+    for fd in [toChild[1], toChild[0], toController[0]] { close(fd) }
   }
 
   @Test func confinementSelfTestFailureRefusesAdmission() async throws {
