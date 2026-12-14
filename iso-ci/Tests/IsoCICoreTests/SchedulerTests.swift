@@ -258,6 +258,15 @@ import Testing
     #expect(usage == ExternalUsage(cpus: 6, memoryMiB: 8_192, vms: 2, macOSVMs: 1))
     #expect(probe.usage(host: "remote", budget: budget, own: []) == .none)
     close(mac)
+    // A posix_spawn running in a parallel test copies the whole descriptor
+    // table and drops close-on-exec entries only as its exec completes, so
+    // the lock can outlive this close for a moment.
+    let released = ContinuousClock.now + .seconds(5)
+    while probe.usage(host: "local", budget: budget, own: ["iso-ci-1"]).macOSVMs != 0,
+      ContinuousClock.now < released
+    {
+      usleep(10_000)
+    }
     #expect(probe.usage(host: "local", budget: budget, own: ["iso-ci-1"]).macOSVMs == 0)
   }
 
