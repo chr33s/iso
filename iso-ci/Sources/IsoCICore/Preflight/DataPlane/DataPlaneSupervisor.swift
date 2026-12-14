@@ -290,6 +290,9 @@ package final class DataPlaneSupervisor: DataPlaneEndpointLink, Sendable {
       for fd in [stdinPipe[1], stdoutPipe[0], stderrPipe[0]] { close(fd) }
       throw CIError(.confinementUnavailable, "cannot start the confined data-plane child")
     }
+    // A frame sent after the child exited fails with EPIPE rather than
+    // raising SIGPIPE in a host that does not ignore it.
+    _ = fcntl(stdinPipe[1], F_SETNOSIGPIPE, 1)
     return (stdinPipe[1], stdoutPipe[0], stderrPipe[0], pid)
   }
 }
