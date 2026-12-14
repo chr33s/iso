@@ -62,9 +62,9 @@ Use a separate `--scratch-path` per sanitizer so instrumented builds do not
 invalidate `.build`. The `Nightly` workflow
 (`.github/workflows/nightly.yml`) runs the three sanitizer suites and the
 fault-injection check on a schedule; they are not per-push gates. A
-scheduled run is skipped unless commits to `main` in the previous 24 hours
-changed something outside `docs/` and Markdown; a manual dispatch always
-runs. The package tests use synthetic credentials and isolated
+scheduled run is skipped only when nothing outside `docs/` and Markdown
+changed on `main` since the commit of the last successful nightly; a manual
+dispatch always runs. The package tests use synthetic credentials and isolated
 temporary state; they never touch `~/.iso`.
 
 `swift test` builds debug, where `SSHClient.ToolLookup.default` is

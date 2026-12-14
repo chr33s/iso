@@ -306,7 +306,10 @@ Apple Silicon machine.
 
 The nightly workflow (`.github/workflows/nightly.yml`) also runs the host tests
 under each sanitizer, host fault injection and the credential proxy mutation
-check on `main`; check its latest run before tagging.
+check on `main`. Before tagging, confirm a nightly whose gates actually ran
+(not a skipped run) is green on the commit being released; a skipped run only
+says nothing changed since the last one. If the gates last ran on an older
+commit, start one with `gh workflow run nightly.yml --ref main` and wait for it.
 
 ## Release checklist
 

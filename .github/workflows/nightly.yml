@@ -15,14 +15,19 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # A scheduled run is skipped unless commits made in the 24 hours since the
-  # previous scheduled run changed something other than docs; a manual run
-  # always proceeds. Committer dates are used, so a rebased or merged branch
-  # counts on the day it lands.
+  # A scheduled run is skipped only when nothing but docs changed since the
+  # commit the last successful nightly ran on; a manual run always proceeds.
+  # A successful run either passed the gates at its commit or skipped because
+  # nothing changed since the one before, so by induction the gates cover
+  # every code change. Commit dates are not used: commits authored earlier and
+  # pushed later (a fast-forward of an old branch) still count.
   changes:
-    name: Code changed in the last day
+    name: Code changed since the last nightly
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     outputs:
       changed: ${{ steps.check.outputs.changed }}
     steps:
@@ -31,22 +36,27 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      - name: Compare with main as of a day ago
+      - name: Compare with the last successful nightly
         id: check
         env:
           EVENT: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
         shell: bash
         run: |
           if [[ "$EVENT" != schedule ]]; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          base="$(git rev-list -1 --before="24 hours ago" HEAD)"
-          if [[ -z "$base" ]]; then
+          base="$(gh api "repos/$REPO/actions/workflows/nightly.yml/runs?branch=main&status=success&per_page=1" \
+            --jq '.workflow_runs[0].head_sha // empty' || true)"
+          # No earlier success, or its commit is not an ancestor (history was
+          # rewritten): run the gates.
+          if [[ -z "$base" ]] || ! git merge-base --is-ancestor "$base" HEAD 2>/dev/null; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
           elif git diff --quiet "$base" HEAD -- . ':(exclude)docs/**' ':(exclude)*.md'; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
-            echo "No code changes on main in the last 24 hours; skipping the nightly gates." >> "$GITHUB_STEP_SUMMARY"
+            echo "No code changes on main since $base, the last successful nightly; skipping the nightly gates." >> "$GITHUB_STEP_SUMMARY"
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
