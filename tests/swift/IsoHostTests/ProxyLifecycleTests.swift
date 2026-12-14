@@ -567,9 +567,8 @@ func companionProfilesAreNarrow(binary: String, profile: String) throws {
   #expect(!ProxyLauncher.isRecorded(getpid(), pidPath: "/nonexistent/proxy.pid", expect: .proxy))
 }
 
-/// Each of these launches an ad hoc re-signed `/bin/sleep` copy. Concurrent
-/// launches of such copies have coincided with syspolicyd crashes on macOS
-/// 27.2.1, which stall every new process launch until syspolicyd restarts.
+/// Each of these launches an ad hoc signed `/bin/sleep` from `runnableSleep`,
+/// whose spares keep a fresh Gatekeeper scan off every path the tests remove.
 @Suite(.serialized) struct AdHocSignedLaunchTests {
   /// A stale tunnel PID file can name an unrelated `ssh` (the user's own
   /// session after a reboot): without the tunnel's recorded identity it is not
@@ -757,15 +756,91 @@ func companionProfilesAreNarrow(binary: String, profile: String) throws {
   }
 }
 
-/// Copies `/bin/sleep` to `path`, re-signed ad hoc: a copied platform binary
-/// is killed at launch.
+/// Moves an ad hoc signed `/bin/sleep` (a copied platform binary is killed
+/// at launch) to `path`.
+///
+/// Launching a newly signed file starts an asynchronous Gatekeeper scan that
+/// opens it by path. On macOS 27.2.1 syspolicyd segfaults
+/// (`Security::Universal::architecture`) when that path is removed or
+/// replaced mid-scan, and every process launch then stalls until a reboot.
+/// These tests delete, rename over and unlink their images within
+/// milliseconds, so each takes a spare that was launched (and scanned) at
+/// its own path at least `AdHocSleep.settle` earlier. A file whose scan has
+/// finished starts no new scan when renamed and launched again.
 private func runnableSleep(at path: String) throws {
-  try FileManager.default.copyItem(atPath: "/bin/sleep", toPath: path)
-  let signed = try ProcessRunner().capture(
-    .init(
-      executable: "/usr/bin/codesign", arguments: ["-f", "-s", "-", path], environment: [:],
-      deadline: .seconds(30)))
-  try #require(signed.termination.succeeded)
+  try AdHocSleep.claim(to: path)
+}
+
+private enum AdHocSleep {
+  /// Spares outlive the test process, so a warm run waits for none.
+  static let root = NSTemporaryDirectory() + "iso-adhoc-sleep-v1"
+  /// Scans are per file and name, so spares are kept per launched basename.
+  static let names = ["ssh", "iso-proxy"]
+  // A run claims two `iso-proxy`; four keeps a back-to-back run from waiting.
+  static let poolSize = 4
+  static let settle = 30
+  static let lock = Mutex(())
+
+  static func claim(to path: String) throws {
+    let name = (path as NSString).lastPathComponent
+    try #require(names.contains(name), "add \(name) to AdHocSleep.names")
+    try lock.withLock { _ in
+      let deadline = now() + settle + 30
+      while true {
+        // rename(2) claims a spare atomically against other test processes.
+        for spare in spares(name) where now() - spare.created >= settle {
+          if rename(spare.path + "/" + name, path) == 0 {
+            rmdir(spare.path)
+            try replenish()
+            return
+          }
+        }
+        try replenish()
+        try #require(now() < deadline, "no settled \(name) spare in \(root)")
+        usleep(1_000_000)  // Only a cold pool waits for its first spares to settle.
+      }
+    }
+  }
+
+  static func now() -> Int { Int(Date().timeIntervalSince1970) }
+
+  static func spares(_ name: String) -> [(path: String, created: Int)] {
+    let directory = root + "/" + name
+    let entries = (try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? []
+    return entries.compactMap { entry -> (path: String, created: Int)? in
+      guard let created = Int(entry.prefix { $0 != "-" }) else { return nil }
+      let path = directory + "/" + entry
+      // A spare whose creation stopped before its file was named was never
+      // launched, so removing it races no scan.
+      if !FileManager.default.fileExists(atPath: path + "/" + name) {
+        if now() - created >= settle { try? FileManager.default.removeItem(atPath: path) }
+        return nil
+      }
+      return (path, created)
+    }.sorted { $0.created < $1.created }
+  }
+
+  static func replenish() throws {
+    let runner = ProcessRunner()
+    for name in names where spares(name).count < poolSize {
+      let spare = root + "/\(name)/\(now())-\(UUID().uuidString)"
+      try FileManager.default.createDirectory(atPath: spare, withIntermediateDirectories: true)
+      let staged = spare + "/staged"
+      try FileManager.default.copyItem(atPath: "/bin/sleep", toPath: staged)
+      let signed = try runner.capture(
+        .init(
+          executable: "/usr/bin/codesign", arguments: ["-f", "-s", "-", "-i", name, staged],
+          environment: [:], deadline: .seconds(30)))
+      try #require(signed.termination.succeeded)
+      try #require(rename(staged, spare + "/" + name) == 0)
+      // The scan starts here, at a path nothing touches until it is claimed.
+      let warm = try runner.capture(
+        .init(
+          executable: spare + "/" + name, arguments: ["0"], environment: [:],
+          deadline: .seconds(30)))
+      try #require(warm.termination.succeeded)
+    }
+  }
 }
 
 @Test func egressStartsConfinedUnderItsOwnProfile() throws {
