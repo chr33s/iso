@@ -1947,6 +1947,7 @@ if want fanout; then
     echo "$RUN" >"$FPROJ/marker"
     # A headless probe agent (adapter none, terminal never): it reports the
     # prompt and writes the workspace marker into a new file.
+    # shellcheck disable=SC2016 # Expand in the guest.
     printf '%s\n' '{"schema_version":1,"id":"fanout-probe","display_name":"Fan-out probe","launch":{"argv":["sh","-c","echo \"agent $1\"; cat marker > result.txt","sh"],"terminal":"never"},"auth_adapter":"none"}' \
         >"$WORK/fanout-probe.json"
     printf '%s\n' '{"schema_version":1,"id":"fanout-sleeper","display_name":"Fan-out sleeper","launch":{"argv":["sh","-c","sleep 600","sh"],"terminal":"never"},"auth_adapter":"none"}' \
@@ -1979,6 +1980,7 @@ if want fanout; then
     # Three branches; guest IPs are 10.231.N.2 for consecutive N, so a check
     # that passes only on an even N fails on at least one branch.
     rc=0
+    # shellcheck disable=SC2016 # Expand in the guest.
     fiso run fanout-probe --fanout 3 --check -- \
         sh -c 'n=$(ip -4 -o addr show | sed -n "s/.*10\.231\.\([0-9]*\)\.2.*/\1/p" | head -1); test $((n % 2)) -eq 0' \
         -- go >"$WORK/fanout-run.out" 2>"$WORK/fanout-run.err" || rc=$?
