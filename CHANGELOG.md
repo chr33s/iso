@@ -8,10 +8,59 @@ SPDX-License-Identifier: Apache-2.0
 
 ## Unreleased
 
+## v0.12.0
+
+### Security
+
+- **Returned symlinks redirected by a later pull:** a returned link target
+  such as `dir/../x` passed the lexical containment check, and because a pull
+  never deletes host files, a later return could turn `dir` into a link so
+  the earlier link resolved outside the workspace. A link target with a `..`
+  after a name is now refused on return and when recording host links for a
+  push. A link of that shape already in the host directory is not re-checked.
+- **A returned bare repository could choose the PAT's repository:** the
+  host's origin lookup ran `git` in the workspace directory, where a
+  guest-returned bare repository could answer for the project's origin. It
+  now runs with `safe.bareRepository=explicit`.
+- **Staged Codex config mode:** the `config.toml` staged for transfer holds
+  resolved MCP header secrets and was written `0644` (inside an owner-only
+  temporary directory, so not reachable by other host users), and the guest's
+  copy kept that mode. It is now written owner-only.
+- **devcontainer consent:** the question said the settings grant no host
+  capability while `forwardPorts` opens host loopback listeners. It now says
+  so: the start-time question names every forwarded port, while `iso setup`
+  shows how many there are. Preview cells can no longer forge or bury rows
+  with line breaks or tabs (shown as `?`; long values are cut and counted).
+- **Host control fence and gate:** a fenced instance could still get a new
+  client key and a vmnet relay endpoint, and the relay address was taken from
+  the runtime without an isolation-gate pass. Both are now refused or gated.
+- **Editor sandbox forward port:** the single Seatbelt rule for the VS Code
+  forward port let a socket bound to it connect to any loopback service. It
+  is now split into bind/inbound on the local end and outbound to the remote
+  end. The profile still cannot restrict that port to the loopback interface.
+- **Stale sandboxed editor sessions:** the owner record lived inside the
+  enclave the confined editor can write, and held a bare pid. It now sits
+  beside the enclave with the pid and its kernel start time, the stale sweep
+  uses it, and the session traps SIGHUP. A session started by an older iso has
+  no such record; the first sandboxed editor launch after upgrading ends it.
+- **Companion startup probe:** the `iso-proxy` and `iso-egress` self-probes
+  tried the disallowed port only on loopback, which the profile denies anyway,
+  so a profile that opened every port passed. They now also probe a TEST-NET
+  address.
+- **Runtime owner stalls:** blocking macOS helper requests ran on the Swift
+  concurrency pool needed by the stop and session-expiry tasks, so a guest
+  could stall them. They run on their own threads, and a macOS-guest owner
+  exits 270 s after it observes that the session deadline has passed (after
+  host sleep, 270 s after wake). Maintenance VMs get the same live device
+  check as a sandbox and are stopped when start or wait fails, and guest text
+  bound for host logs has format characters replaced.
+
 ### Added
 
 - **Fan-out runs:** `iso run AGENT --fanout N [--check -- CMD...] -- PROMPT`
-  runs one headless task in N disposable branches from a single captured
+  (for agents with a headless mode: Claude Code `-p`, Codex `exec`, and
+  definitions with `terminal: "never"`; Antigravity is refused) runs one
+  headless task in N disposable branches from a single captured
   workspace snapshot, after an all-or-nothing host-capacity admission
   (`run.fanout.max`, `run.fanout.reserve`). Each branch is staged for review;
   `iso fanout list | status | logs | review | apply | cleanup` compares the
@@ -42,6 +91,12 @@ SPDX-License-Identifier: Apache-2.0
   "required"` or `egress = "none"` applies, and policies can name
   `provider:google`.
 
+### Fixed
+
+- The egress relay ring grew one byte at a time, and the host built a new
+  ISO 8601 formatter for every timestamp. The ring now grows with bulk
+  copies and one formatter per format is shared, with byte-identical output.
+
 ### Changed
 
 - **`GEMINI_API_KEY` is a provider credential:** under `proxy.mode =
@@ -49,20 +104,25 @@ SPDX-License-Identifier: Apache-2.0
   existing `env_forward`, `guest_env`, `containerEnv` or saved `--env`
   declaration of it is now refused, and `--env GEMINI_API_KEY={vault:…}` feeds
   the Google proxy instead of the guest. A host `GEMINI_API_KEY` is never
-  forwarded unless configured.
+  forwarded unless `antigravity.api_key` or an `env_forward` entry names it
+  (a release candidate forwarded it whenever no proxy withheld it).
 - **`antigravity` is a reserved agent id:** an installed `antigravity`
   definition is shadowed by the built-in one and listed as invalid; reinstall it
   under another id.
 - **`iso agent update` without flags** also updates Antigravity, and skips
   agents a VM's image does not have.
-- **Apple runtime:** iso-sandbox links `apple/containerization` 0.57.0 (was
-  0.54.0) and pins `vminit:0.57.0` by digest; the host qualifies only
-  containerization 0.57.0, so rebuild iso-sandbox with
-  `scripts/build-iso-sandbox.sh`. The next `iso setup` pulls and verifies the
-  new init image and removes the 0.54.0 one.
-- **Dependencies:** swift-crypto 5.2.0, swift-nio 2.105.2, swift-nio-ssl
-  2.37.8, swift-system 1.9.0, async-http-client 1.37.1, wrangler 4.167.0, and
-  updated GitHub Actions pins.
+- **Apple runtime — run `iso setup` after upgrading:** iso-sandbox links
+  `apple/containerization` 0.57.0 (was 0.54.0) and pins `vminit:0.57.0` by
+  digest, and the host qualifies only containerization 0.57.0. Existing
+  instances cannot start, and new ones cannot be created, until `iso setup`
+  pulls and verifies the new init image (it also removes the 0.54.0 one);
+  until then they fail with "state root … is not initialized for this
+  runtime". Release archives already ship the matching iso-sandbox; only
+  source or manual installs need `scripts/build-iso-sandbox.sh`.
+- **Dependencies:** swift-crypto 5.2.0, swift-nio 2.105.2 (iso-proxy and
+  iso-ci; iso-sandbox resolves swift-nio 2.105.3 and stays on swift-crypto
+  4.5.2), swift-nio-ssl 2.37.8, swift-system 1.9.0, async-http-client
+  1.37.1, wrangler 4.167.0, and updated GitHub Actions pins.
 
 ## v0.11.0
 
