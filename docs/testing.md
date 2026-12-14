@@ -141,13 +141,13 @@ packages from a staged copy and assembles the release archive; see
 
 macOS guests have their own real-hardware qualification
 ([design](design/macos-guest-computer-use.md)). It needs a published template
-and the experiment fixture (`experiments/macos-vz-context-probe/build.sh`),
 and covers gates B, L, I, J, O, C, D, E, G, P, H, K, Q, R and S of the macOS
 computer-use plan (`--gates`; `SCALE` adds the one- and two-VM scaling run),
 plus Gate U (guest-driven computer use) and Gate W
 ([screen sync](design/computer-use-screen-sync.md) acceptance, on the Gate Q
-fixture's 600 ms transition). The Gate Q, D and O fixtures live in `tests/fixtures/macos-guest/` and are
-built by the driver with `xcrun`; Gate Q also downloads a pinned,
+fixture's 600 ms transition). The guest fixture (`IsoVZProbe.app`), its host
+frame decoder and the Gate Q, D and O fixtures live in
+`tests/fixtures/macos-guest/` and are built by the driver with `xcrun`; Gate Q also downloads a pinned,
 checksum-verified Electron release on the host and copies it in. At most two
 macOS guests can run on a host at once, a template build included, so run
 one driver at a time and keep other macOS guests stopped:

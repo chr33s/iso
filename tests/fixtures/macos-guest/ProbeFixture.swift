@@ -1,4 +1,5 @@
-// IsoVZProbe.app — guest-side oracle for the VZ context experiment.
+// IsoVZProbe.app — guest-side oracle for the macOS guest qualification
+// (tests/macos-guest-qualify.py, soak and sleep/wake drivers).
 //
 //   open -n IsoVZProbe.app --args --token <hex8>
 //

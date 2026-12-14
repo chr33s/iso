@@ -45,7 +45,7 @@ def exercise(run, sid, fx, session):
     typed = len(fx.state().get("received_text", "")) == len(before) + len("sleepwake")
     png = run.dir / "sleepwake.png"
     frame = run.rt.cu(sid, "frame", "--session", session, "--out", str(png), check=False) is not None
-    decoded = q.analyze(png, fx.layout) if frame else {}
+    decoded = fx.analyze(png) if frame else {}
     return {"clicked": clicked, "typed": typed, "frame_token": decoded.get("token") == fx.token,
             "counter": decoded.get("counter")}
 
@@ -67,7 +67,7 @@ def main():
         run.plant_canaries()
         sid = run.create("sw")
         g = run.boot(sid)
-        fx = q.Fixture(g)
+        fx = q.Fixture(g, run.dir)
         fx.install()
         fx.start(run.dir)
         session = run.rt.cu(sid, "session")["session"]

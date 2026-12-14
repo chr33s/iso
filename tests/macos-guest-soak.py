@@ -48,7 +48,7 @@ class VM:
     def __init__(self, run, sid):
         self.run, self.sid = run, sid
         self.g = run.boot(sid)
-        self.fx = q.Fixture(self.g)
+        self.fx = q.Fixture(self.g, run.dir)
         self.fx.install()
         self.restart_fixture()
 
@@ -129,7 +129,7 @@ class Soak:
             self.stats["errors"] += 1
             return
         self.stats["frames"] += 1
-        a = q.analyze(png, vm.fx.layout)
+        a = vm.fx.analyze(png)
         if a.get("token") != vm.fx.token:
             self.stats["wrong_token_frames"] += 1
         elif a.get("counter", -1) <= vm.counter:

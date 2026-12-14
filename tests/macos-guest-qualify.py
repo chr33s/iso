@@ -5,8 +5,8 @@ docs/design/macos-computer-use-qualification-plan.md). macOS 27+ on Apple Silico
     tests/macos-guest-qualify.py --sandbox BIN --template NAME [--root DIR] [--gates B,L,I,J,O,C,D,E,G,P,H,K,U,W]
                                  [--captures N] [--clicks N] [--keep]
 
-Needs a published template (`iso-sandbox macos template build`) and the
-experiment fixture/decoder built (experiments/macos-vz-context-probe/build.sh).
+Needs a published template (`iso-sandbox macos template build`). The guest
+fixture (IsoVZProbe.app) and host frame decoder are built fresh for each run.
 Oracles are independent of the runtime's own answers: the guest fixture's
 state/events over strictly pinned SSH, the decoded frame token and counter,
 and host-side process state. Results: <results>/<run>/result.json.
@@ -29,9 +29,6 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
-PROBE_OUT = REPO / "experiments" / "macos-vz-context-probe" / ".build" / "probe"
-FIXTURE_APP = PROBE_OUT / "IsoVZProbe.app"
-DECODER = PROBE_OUT / "vz-context-probe"
 GUEST_FIXTURES = HERE / "fixtures" / "macos-guest"
 # Host vsock ports a guest might try: only the helper's may accept.
 VSOCK_PORTS = ["7801", "1", "22", "80", "443", "1024", "2222", "5000", "7800", "7802"]
@@ -109,13 +106,34 @@ class Guest:
 
 
 def build_probes(out):
-    """Host-side oracle and guest vsock canary, built fresh for the run."""
+    """Host-side oracles, guest vsock canary and guest fixture, built fresh for the run."""
     subprocess.run(["xcrun", "swiftc", "-O", str(GUEST_FIXTURES / "host-probe.swift"), "-o", str(out / "host-probe")],
                    check=True, timeout=600)
     subprocess.run(["xcrun", "cc", "-O2", str(GUEST_FIXTURES / "vsock-probe.c"), "-o", str(out / "vsock-probe")],
                    check=True, timeout=300)
     subprocess.run(["xcrun", "swiftc", "-O", str(GUEST_FIXTURES / "frame-ocr.swift"), "-o", str(out / "frame-ocr")],
                    check=True, timeout=600)
+    subprocess.run(["xcrun", "swiftc", "-O", str(GUEST_FIXTURES / "frame-decoder.swift"), "-o",
+                    str(out / "frame-decoder")], check=True, timeout=600)
+    build_probe_app(out)
+
+
+def build_probe_app(out):
+    app = out / "IsoVZProbe.app"
+    (app / "Contents" / "MacOS").mkdir(parents=True, exist_ok=True)
+    subprocess.run(["xcrun", "swiftc", "-O", str(GUEST_FIXTURES / "ProbeFixture.swift"), "-o",
+                    str(app / "Contents" / "MacOS" / "IsoVZProbe")], check=True, timeout=900)
+    (app / "Contents" / "Info.plist").write_text(
+        '<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
+        '"http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict>'
+        "<key>CFBundleIdentifier</key><string>dev.iso.vzprobe.fixture</string>"
+        "<key>CFBundleExecutable</key><string>IsoVZProbe</string>"
+        "<key>CFBundleName</key><string>IsoVZProbe</string>"
+        "<key>CFBundlePackageType</key><string>APPL</string>"
+        "<key>NSPrincipalClass</key><string>NSApplication</string>"
+        "<key>LSMinimumSystemVersion</key><string>27.0</string></dict></plist>")
+    subprocess.run(["codesign", "--force", "--sign", "-", str(app)], check=True)
+    return app
 
 
 def host_probe(out, pid=None):
@@ -309,14 +327,17 @@ def wait_for(pred, timeout, what, interval=2.0):
 
 
 class Fixture:
-    def __init__(self, g):
+    """The IsoVZProbe guest fixture; `tools` is the run directory build_probes filled."""
+
+    def __init__(self, g, tools):
         self.g = g
+        self.tools = tools
         self.q = queue.Queue()
         self.tail = None
 
     def install(self):
         self.g.ssh("mkdir -p ~/IsoVZProbe && rm -rf ~/IsoVZProbe/IsoVZProbe.app")
-        self.g.scp(FIXTURE_APP, "IsoVZProbe/")
+        self.g.scp(self.tools / "IsoVZProbe.app", "IsoVZProbe/")
 
     def state(self):
         return json.loads(self.g.ssh(f"cat {GUEST_DIR_SH}/state.json", timeout=15))
@@ -387,14 +408,13 @@ class Fixture:
         if self.tail:
             self.tail.terminate()
 
-
-def analyze(png, layout):
-    r = subprocess.run([str(DECODER), "analyze-frame", str(png), "--layout", str(layout)], capture_output=True,
-                       text=True, timeout=60)
-    try:
-        return json.loads(r.stdout.strip().splitlines()[-1])
-    except (ValueError, IndexError):
-        return {"ok": False}
+    def analyze(self, png):
+        r = subprocess.run([str(self.tools / "frame-decoder"), str(png), "--layout", str(self.layout)],
+                           capture_output=True, text=True, timeout=60)
+        try:
+            return json.loads(r.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            return {"ok": False}
 
 
 def frame_ok(a, token):
@@ -560,7 +580,7 @@ class Run:
             if not r:
                 fails.append({"i": i, "error": "refused"})
                 continue
-            a = analyze(png, fx.layout)
+            a = fx.analyze(png)
             fresh = prev is None or a.get("counter", -1) > prev
             in_window = st["frame_counter"] - 1 <= a.get("counter", -1) <= st["frame_counter"] + 12
             if frame_ok(a, fx.token) and fresh and in_window and r["width"] == 1920 and r["height"] == 1200:
@@ -1527,8 +1547,8 @@ class Run:
         pb = self.dir / "pb.png"
         self.rt.cu(a, "frame", "--session", sa, "--out", str(pa))
         self.rt.cu(b, "frame", "--session", sb, "--out", str(pb))
-        ta = analyze(pa, fa.layout).get("token")
-        tb = analyze(pb, fb.layout).get("token")
+        ta = fa.analyze(pa).get("token")
+        tb = fb.analyze(pb).get("token")
         ok = (cross is None and len(a_events) == 40 and not leaked and b_control and ta == fa.token
               and tb == fb.token and fa.token != fb.token)
         self.record("P", "pass" if ok else "fail", cross_vm_session_refused=cross is None, a_received=len(a_events),
@@ -1550,9 +1570,6 @@ def main():
     args = ap.parse_args()
     # SIGTERM unwinds through `finally`, so canaries and VMs are cleaned up.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
-    for p in (FIXTURE_APP, DECODER):
-        if not p.exists():
-            raise SystemExit(f"missing {p}; run experiments/macos-vz-context-probe/build.sh")
     gates = set(args.gates.split(","))
     run = Run(args)
     say("run", run.id, "results", run.dir)
@@ -1572,7 +1589,7 @@ def main():
             run.gate_J(a, ga)
         if "O" in gates:
             run.gate_O(a, ga)
-        fa = Fixture(ga)
+        fa = Fixture(ga, run.dir)
         fa.install()
         fa.start(run.dir)
         if "C" in gates:
@@ -1588,7 +1605,7 @@ def main():
             fa.start(run.dir)
             run.gate_G(a, fa)
         if "P" in gates and gb:
-            fb = Fixture(gb)
+            fb = Fixture(gb, run.dir)
             fb.install()
             fb.start(run.dir)
             fa.start(run.dir)

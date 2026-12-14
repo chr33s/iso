@@ -1,10 +1,82 @@
+// frame-decoder — host-side oracle for the macOS guest qualification
+// (tests/macos-guest-qualify.py). Decodes the IsoVZProbe fixture's token and
+// frame-counter barcodes from a captured PNG and finds the grid's magenta
+// corner markers in the pixels. A separate process, so the runtime's own
+// return values never vouch for themselves.
+//
+//   frame-decoder <png> --layout <fixture-state.json>
+//
+// Output is one JSON line on stdout; diagnostics go to stderr.
+
 import CoreGraphics
 import CryptoKit
 import Foundation
 import ImageIO
-import ScreenCaptureKit
 
-/// `analyze-frame <png> --layout <fixture-state.json>`: decode what the host
+func die(_ s: String) -> Never {
+  FileHandle.standardError.write(Data(("frame-decoder: fatal: " + s + "\n").utf8))
+  exit(2)
+}
+
+struct Arguments {
+  let all: [String]
+  var positional: [String] {
+    var out: [String] = []
+    var i = 1
+    while i < all.count {
+      if all[i].hasPrefix("--") {
+        i += 2
+      } else {
+        out.append(all[i])
+        i += 1
+      }
+    }
+    return out
+  }
+  func value(_ name: String) -> String? {
+    guard let i = all.firstIndex(of: name), i + 1 < all.count else { return nil }
+    return all[i + 1]
+  }
+}
+
+func jsonLine(_ o: Any) -> Data {
+  guard JSONSerialization.isValidJSONObject(o),
+    var d = try? JSONSerialization.data(withJSONObject: o, options: [.sortedKeys])
+  else { return Data("{\"unserializable\":true}\n".utf8) }
+  d.append(0x0A)
+  return d
+}
+
+/// Largest per-channel spread over a 64x40 downsample; ≤ 3 means a uniform (blank) frame.
+func channelRange(_ image: CGImage) -> Int? {
+  let w = 64
+  let h = 40
+  var px = [UInt8](repeating: 0, count: w * h * 4)
+  let ok: Bool = px.withUnsafeMutableBytes { buf in
+    guard
+      let ctx = CGContext(
+        data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+    else { return false }
+    ctx.interpolationQuality = .none
+    ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+    return true
+  }
+  guard ok else { return nil }
+  var spread = 0
+  for c in 0..<3 {
+    var lo = 255
+    var hi = 0
+    for i in stride(from: c, to: px.count, by: 4) {
+      lo = min(lo, Int(px[i]))
+      hi = max(hi, Int(px[i]))
+    }
+    spread = max(spread, hi - lo)
+  }
+  return spread
+}
+
+/// `frame-decoder <png> --layout <fixture-state.json>`: decode what the host
 /// actually observed. Runs as its own process, after capture, so the owner's
 /// return values never vouch for themselves.
 func analyzeFrame(_ args: Arguments) -> Never {
@@ -14,7 +86,7 @@ func analyzeFrame(_ args: Arguments) -> Never {
     let layout = state["layout"] as? [String: Any],
     let barcode = layout["barcode"] as? [String: Double],
     let screen = state["screen_px"] as? [String: Double]
-  else { die("usage: analyze-frame <png> --layout <state.json>") }
+  else { die("usage: frame-decoder <png> --layout <state.json>") }
   guard let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
     let image = CGImageSourceCreateImageAtIndex(src, 0, nil)
   else {
@@ -127,43 +199,4 @@ func analyzeFrame(_ args: Arguments) -> Never {
   exit(0)
 }
 
-/// `sck-capture --window-id N --out P`: O2 ScreenCaptureKit diagnostic control
-/// (spec §12). A separate process, so its Screen Recording permission (TCC) is
-/// its own and not the owner's.
-func sckCapture(_ args: Arguments) -> Never {
-  guard let wid = args.value("--window-id").flatMap(UInt32.init), let out = args.value("--out")
-  else {
-    die("usage: sck-capture --window-id N --out P")
-  }
-  Task {
-    do {
-      let content = try await SCShareableContent.excludingDesktopWindows(
-        false, onScreenWindowsOnly: false)
-      guard let w = content.windows.first(where: { $0.windowID == wid }) else {
-        FileHandle.standardOutput.write(
-          jsonLine(["ok": false, "error": "window \(wid) not in shareable content"]))
-        exit(1)
-      }
-      let cfg = SCStreamConfiguration()
-      cfg.width = displayWidth
-      cfg.height = displayHeight
-      cfg.showsCursor = false
-      cfg.ignoreShadowsSingleWindow = true
-      let img = try await SCScreenshotManager.captureImage(
-        contentFilter: SCContentFilter(desktopIndependentWindow: w), configuration: cfg)
-      guard
-        let dest = CGImageDestinationCreateWithURL(
-          URL(fileURLWithPath: out) as CFURL, "public.png" as CFString, 1, nil)
-      else { die("png destination") }
-      CGImageDestinationAddImage(dest, img, nil)
-      CGImageDestinationFinalize(dest)
-      FileHandle.standardOutput.write(
-        jsonLine(["ok": true, "path": out, "image_width": img.width, "image_height": img.height]))
-      exit(0)
-    } catch {
-      FileHandle.standardOutput.write(jsonLine(["ok": false, "error": errorInfo(error)]))
-      exit(1)
-    }
-  }
-  dispatchMain()
-}
+analyzeFrame(Arguments(all: CommandLine.arguments))

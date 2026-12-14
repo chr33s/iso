@@ -4,8 +4,10 @@
 transitions and the qualification counts were not run.
 **Date:** 2026-10-06
 **Spec:** [`macos-vz-context-headless-experiment-spec.md`](macos-vz-context-headless-experiment-spec.md)
-**Harness:** [`experiments/macos-vz-context-probe/`](../../experiments/macos-vz-context-probe/)
-(experiment code; not part of the shipped product)
+**Harness:** `experiments/macos-vz-context-probe/`, removed once the
+qualification drivers took over its guest fixture and frame decoder
+(`tests/fixtures/macos-guest/ProbeFixture.swift`, `frame-decoder.swift`).
+The full harness, including `probe.py`, is in the Git history at `e0ede0c8`.
 **Follows:** [`macos-computer-use-q0-spike.md`](macos-computer-use-q0-spike.md)
 
 ## Verdict

@@ -18,7 +18,5 @@ __pycache__/
 /*/.build/
 /*/.build-*/
 /*/.swiftpm/
-/experiments/*/.build/
-/experiments/*/.swiftpm/
 /fuzz/artifacts/
 
