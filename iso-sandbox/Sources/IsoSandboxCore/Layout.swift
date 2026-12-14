@@ -107,7 +107,11 @@ package struct SandboxRoot: Sendable {
   package func requireInitialized() throws {
     for url in [kernel, initfs, imageStore] where !FileManager.default.fileExists(atPath: url.path)
     {
-      throw SandboxError("state root \(root.path) is not initialized; run `iso-sandbox init`")
+      // After an upgrade the init filesystem is keyed by the new containerization
+      // version, so an existing state root reports this until it is re-initialized.
+      throw SandboxError(
+        "state root \(root.path) is not initialized for this runtime (missing \(url.lastPathComponent)); run `iso setup` (or `iso-sandbox init` directly)"
+      )
     }
   }
 
