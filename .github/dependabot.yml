@@ -56,12 +56,19 @@ updates:
   # which Dependabot does not edit: tests/test-preflight-release.py fails until
   # they agree. A new kernel build image also needs a rebuilt, re-pinned
   # kernel (KernelPin.desktopAllowed) before the next release.
+  # Release moves (24.04 -> 25.10, 26.04, ...) are ignored: Dependabot would
+  # offer non-LTS releases, and a move touches the unedited pins above and the
+  # kernel toolchain, so it is done by hand. Digest refreshes of the pinned
+  # release still arrive.
   - package-ecosystem: docker
     directories: ["/iso-sandbox/kernel", "/tests/fixtures/apple-sandbox/image"]
     schedule:
       interval: weekly
     cooldown:
       default-days: 7
+    ignore:
+      - dependency-name: ubuntu
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
     groups:
       docker:
         patterns: ["*"]

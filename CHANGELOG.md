@@ -55,6 +55,14 @@ SPDX-License-Identifier: Apache-2.0
   under another id.
 - **`iso agent update` without flags** also updates Antigravity, and skips
   agents a VM's image does not have.
+- **Apple runtime:** iso-sandbox links `apple/containerization` 0.57.0 (was
+  0.54.0) and pins `vminit:0.57.0` by digest; the host qualifies only
+  containerization 0.57.0, so rebuild iso-sandbox with
+  `scripts/build-iso-sandbox.sh`. The next `iso setup` pulls and verifies the
+  new init image and removes the 0.54.0 one.
+- **Dependencies:** swift-crypto 5.2.0, swift-nio 2.105.2, swift-nio-ssl
+  2.37.8, swift-system 1.9.0, async-http-client 1.37.1, wrangler 4.167.0, and
+  updated GitHub Actions pins.
 
 ## v0.11.0
 

@@ -40,7 +40,7 @@ struct Init: AsyncParsableCommand {
     abstract: "Create the state root: pinned kernel and init filesystem.")
   static let initImage = "\(Disks.initImagePrefix):\(containerizationVersion)"
   static let initImageDigest =
-    "sha256:ab76bf71fbedcbf67a54dc5f37b0acefd68b1ba090d93f752f8e27c9961a685c"
+    "sha256:c30d5a14c9c25762005363c1736831608806ee8c2a9d8de70dd5439d4812e656"
 
   @OptionGroup var root: RootOptions
   @Option(help: "Linux kernel image; its sha256 must be one this runtime was validated with")

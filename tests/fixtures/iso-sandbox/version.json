@@ -1,5 +1,5 @@
 {
-  "containerization" : "0.54.0",
+  "containerization" : "0.57.0",
   "features" : [
     "macos-guests",
     "brokered-transport",

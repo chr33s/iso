@@ -38,7 +38,7 @@ struct VirtioDisplayDevices: VZInstanceExtension {
 }
 
 /// `LinuxContainer` builds its VM configuration without `extensions`
-/// (containerization 0.54.0, `LinuxContainer.swift:794`); this manager appends
+/// (containerization 0.57.0, `LinuxContainer.swift:794`); this manager appends
 /// them before creating the VM.
 /// Only the display mode's own extensions are ever passed.
 struct ExtendingManager: VirtualMachineManager {

@@ -18,7 +18,7 @@ package let macCoreAIFeature = "macos-coreai"
 /// and `cu` against Linux sandboxes (docs/design/linux-desktop-virtio-gpu.md).
 package let linuxDisplayFeature = "linux-display"
 package let runtimeVersion = "0.1.0"
-package let containerizationVersion = "0.54.0"
+package let containerizationVersion = "0.57.0"
 
 package struct VersionInfo: Encodable {
   package let name = "iso-sandbox"
