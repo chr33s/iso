@@ -16,21 +16,48 @@ public enum ProxyRequestTargetHarness {
       require(index + 2 < raw.count, "complete percent escape")
     }
     for provider in Provider.allCases {
-      guard OperationPolicy.allows(method: "POST", target: target, provider: provider) else {
-        continue
+      for method in ["POST", "GET"] {
+        guard OperationPolicy.allows(method: method, target: target, provider: provider) else {
+          continue
+        }
+        require(
+          documented(method: method, path: target.path, provider: provider),
+          "only the documented operations")
+        forwardsExactly(target, to: provider)
       }
-      require(
-        ["/v1/messages", "/v1/messages/count_tokens", "/v1/responses"].contains(target.path),
-        "only the documented operations")
-      // The same Foundation parse `UpstreamClient.request` and
-      // `OwnedHTTPRequest` apply: the host stays fixed and the path exact.
-      guard let url = URL(string: "https://" + provider.hostname + target.raw),
-        let parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
-      else { continue }
-      require(url.host == provider.hostname, "upstream host is fixed")
-      require(parts.percentEncodedPath == target.path, "forwarded path is the authorized path")
-      let uri = parts.percentEncodedPath + (parts.percentEncodedQuery.map { "?" + $0 } ?? "")
-      require(uri.utf8.allSatisfy { $0 > 32 && $0 < 127 }, "request line stays one token")
     }
+  }
+
+  /// Written out independently of `OperationPolicy`, from docs/credential-proxy.md.
+  static func documented(method: String, path: String, provider: Provider) -> Bool {
+    switch (provider, method) {
+    case (.anthropic, "POST"): return ["/v1/messages", "/v1/messages/count_tokens"].contains(path)
+    case (.openai, "POST"): return path == "/v1/responses"
+    case (.google, "GET"): return path == "/v1beta/models"
+    case (.google, "POST"):
+      let prefix = "/v1beta/models/"
+      guard path.hasPrefix(prefix) else { return false }
+      let rest = Array(path.utf8.dropFirst(prefix.count))
+      guard let colon = rest.firstIndex(of: 0x3A), (1...128).contains(colon) else { return false }
+      let model = rest[..<colon]
+      let operation = String(decoding: rest[(colon + 1)...], as: UTF8.self)
+      return model.allSatisfy { byte in
+        (0x61...0x7A).contains(byte) || (0x30...0x39).contains(byte)
+          || [0x2D, 0x2E, 0x5F].contains(byte)
+      } && ["generateContent", "streamGenerateContent", "countTokens"].contains(operation)
+    default: return false
+    }
+  }
+
+  static func forwardsExactly(_ target: RequestTarget, to provider: Provider) {
+    // The same Foundation parse `UpstreamClient.request` and
+    // `OwnedHTTPRequest` apply: the host stays fixed and the path exact.
+    guard let url = URL(string: "https://" + provider.hostname + target.raw),
+      let parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
+    else { return }
+    require(url.host == provider.hostname, "upstream host is fixed")
+    require(parts.percentEncodedPath == target.path, "forwarded path is the authorized path")
+    let uri = parts.percentEncodedPath + (parts.percentEncodedQuery.map { "?" + $0 } ?? "")
+    require(uri.utf8.allSatisfy { $0 > 32 && $0 < 127 }, "request line stays one token")
   }
 }

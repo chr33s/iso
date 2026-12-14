@@ -10,6 +10,7 @@ import argparse
 import errno
 import json
 import random
+import selectors
 import tempfile
 from pathlib import Path
 import socket
@@ -79,33 +80,53 @@ def exchange(port, wire, *, eof=False, timing=None):
         return result
 
 
+def connect_retrying_backlog(port, deadline, opened):
+    while True:
+        try:
+            return socket.create_connection(("127.0.0.1", port), timeout=1)
+        except ConnectionResetError:
+            # macOS caps the listen backlog at kern.ipc.somaxconn (128) and resets
+            # connects that overflow it before the proxy accepts them.
+            assert time.monotonic() < deadline, f"only {opened} sockets connected"
+            time.sleep(0.01)
+
+
+def refused_without_input(peers, count, deadline):
+    # The proxy takes the connection lease on each child channel's own event
+    # loop, so which sockets lose admission is not accept order. Wait for
+    # exactly `count` to close with no HTTP input from either side.
+    refused = set()
+    with selectors.DefaultSelector() as selector:
+        for index, peer in enumerate(peers):
+            selector.register(peer, selectors.EVENT_READ, index)
+        while len(refused) < count:
+            remaining = deadline - time.monotonic()
+            assert remaining > 0, f"only {len(refused)} of {count} excess connections were refused"
+            for key, _ in selector.select(remaining):
+                selector.unregister(key.fileobj)
+                assert read_response(key.fileobj, deadline=deadline) == (None, True), "refusal sent bytes"
+                refused.add(key.data)
+    return refused
+
+
 def idle_connection_capacity(port):
     # Refill the production allowance after response completion and abrupt guest disconnect.
     for finish in ["response", "disconnect", "response"]:
-        held = []
-        deadline = time.monotonic() + 5  # Before the ten-second header timeout.
+        peers = []
+        started = time.monotonic()  # Every budget ends before the ten-second header timeout.
         try:
-            while len(held) < 256:
-                try:
-                    held.append(socket.create_connection(("127.0.0.1", port), timeout=1))
-                except ConnectionResetError:
-                    # macOS caps the listen backlog at kern.ipc.somaxconn (128) and resets
-                    # connects that overflow it before the proxy accepts them.
-                    assert time.monotonic() < deadline, f"only {len(held)} sockets connected"
-                    time.sleep(0.01)
-            # Allow accepts to dispatch across event loops; later 401s prove every held socket survived.
-            time.sleep(0.05)
-            for _ in range(8):
-                with socket.create_connection(("127.0.0.1", port), timeout=1) as excess:
-                    # Capacity rejection must not require any HTTP input.
-                    assert read_response(excess, deadline=min(deadline, time.monotonic() + 1)) == (None, True)
+            while len(peers) < 256 + 8:
+                peers.append(connect_retrying_backlog(port, started + 5, len(peers)))
+            # Capacity rejection must not require any HTTP input.
+            refused = refused_without_input(peers, 8, started + 7)
+            survivors = [peer for index, peer in enumerate(peers) if index not in refused]
             if finish == "response":
-                for peer in held:
+                for peer in survivors:
                     peer.sendall(READINESS)
-                for index, peer in enumerate(held):
-                    assert read_response(peer, deadline=deadline) == (401, True), f"held socket {index} lost"
+                for index, peer in enumerate(survivors):
+                    assert read_response(peer, deadline=started + 9.5) == (401, True), f"admitted socket {index} lost"
         finally:
-            for peer in held:
+            for peer in peers:
                 peer.close()
         # A full HTTP exchange (not just TCP connect) proves admission resumes after cleanup.
         recovery = time.monotonic() + 2
