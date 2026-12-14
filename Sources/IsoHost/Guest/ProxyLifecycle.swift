@@ -29,6 +29,7 @@ package struct ProxyLauncher: Sendable {
   let sandboxExec: String
   let controlRoot: String
   let verifyCompanion: @Sendable (String) throws -> TrustedExecutable
+  let readyGrace: Duration
 
   package init(
     environment: [String: String], resolver: CredentialResolver, diagnostics: Diagnostics,
@@ -43,7 +44,8 @@ package struct ProxyLauncher: Sendable {
     environment: [String: String], resolver: CredentialResolver, diagnostics: Diagnostics,
     isoExecutable: String?, sandboxExec: String, controlRoot: String,
     verifyCompanion: @escaping @Sendable (String) throws -> TrustedExecutable = CompanionSignature
-      .verifyForRelease
+      .verifyForRelease,
+    readyGrace: Duration = proxyReadyGrace
   ) {
     self.environment = environment
     self.resolver = resolver
@@ -52,6 +54,7 @@ package struct ProxyLauncher: Sendable {
     self.sandboxExec = sandboxExec
     self.controlRoot = controlRoot
     self.verifyCompanion = verifyCompanion
+    self.readyGrace = readyGrace
   }
 
   // MARK: Paths
@@ -511,9 +514,9 @@ package struct ProxyLauncher: Sendable {
         )
       }
       if Self.httpReady(port: port) { return }
-      if ContinuousClock.now - start >= Self.proxyReadyGrace {
+      if ContinuousClock.now - start >= readyGrace {
         throw HostError(
-          "credential proxy did not begin serving on 127.0.0.1:\(port) within 5s — refusing to start the VM (fail-closed).\n\(Self.readLog(logPath))"
+          "credential proxy did not begin serving on 127.0.0.1:\(port) within \(readyGrace.components.seconds)s — refusing to start the VM (fail-closed).\n\(Self.readLog(logPath))"
         )
       }
       usleep(100_000)

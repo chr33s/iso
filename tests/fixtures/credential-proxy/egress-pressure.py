@@ -37,12 +37,22 @@ def active(sockets, allow_refusal=False):
     return [connection for connection in sockets if connection not in closed]
 
 
+def connect(port, deadline):
+    while True:
+        try:
+            return socket.create_connection(("127.0.0.1", port), timeout=1)
+        except ConnectionResetError:
+            # macOS caps the listen backlog at kern.ipc.somaxconn (128) and resets
+            # connects that overflow it before iso-egress accepts them.
+            assert time.monotonic() < deadline, "pressure ramp exceeded head-deadline control budget"
+            time.sleep(.01)
+
+
 def exercise(port):
     for round_number in range(3):
         with ExitStack() as cleanup:
             started = time.monotonic()
-            sockets = [cleanup.enter_context(socket.create_connection(("127.0.0.1", port), timeout=1))
-                       for _ in range(160)]
+            sockets = [cleanup.enter_context(connect(port, started + 2)) for _ in range(160)]
             assert time.monotonic() - started < 2, "pressure ramp exceeded head-deadline control budget"
             deadline = started + 3
             live = sockets

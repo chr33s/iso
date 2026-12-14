@@ -224,11 +224,13 @@ struct FakeGuest {
 
   func guestFile(_ path: String) -> String? { readFile(home + "/" + path) }
 
+  /// A stub proxy is a fresh script; on a loaded runner its launch alone has
+  /// outlasted the production 5 s serving grace.
   func proxies(_ resolver: CredentialResolver? = nil, iso: String? = nil) -> ProxyLauncher {
     ProxyLauncher(
       environment: environment, resolver: resolver ?? CredentialResolver(environment: environment),
       diagnostics: sink.diagnostics, isoExecutable: iso, sandboxExec: root + "/bin/sandbox-exec",
-      controlRoot: root)
+      controlRoot: root, readyGrace: .seconds(60))
   }
 
   func bootstrap(
