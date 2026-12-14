@@ -704,14 +704,17 @@ private struct SessionFixture {
         + ["/usr/bin/perl", "-e", escape, session.root + "/escaped.pid"],
       environment: ["PATH": "/usr/bin:/bin"], deadline: .seconds(30)))
   #expect(confined.termination == .exited(0))
-  let deadline = ContinuousClock.now + .seconds(10)
-  while readFile(session.root + "/escaped.pid") == nil, ContinuousClock.now < deadline {
-    Thread.sleep(forTimeInterval: 0.05)
-  }
-  let escaped = try #require(
+  // perl creates the file at open and writes the pid at close: wait for the pid.
+  func escapedPID() -> pid_t? {
     readFile(session.root + "/escaped.pid").flatMap {
       pid_t($0.trimmingCharacters(in: .whitespacesAndNewlines))
-    })
+    }
+  }
+  let deadline = ContinuousClock.now + .seconds(10)
+  while escapedPID() == nil, ContinuousClock.now < deadline {
+    Thread.sleep(forTimeInterval: 0.05)
+  }
+  let escaped = try #require(escapedPID())
   var unrelated = try DetachedChild.spawn(
     executable: "/bin/sleep", arguments: ["60"], environment: [:], stdin: .null, stderr: 2)
   var neighbour = try DetachedChild.spawn(
