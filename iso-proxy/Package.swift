@@ -13,8 +13,8 @@ let package = Package(
     .executable(name: "iso-proxy", targets: ["IsoProxy"])
   ],
   dependencies: [
-    .package(url: "https://github.com/apple/swift-nio.git", exact: "2.105.2"),
-    .package(url: "https://github.com/apple/swift-nio-ssl.git", exact: "2.37.8"),
+    .package(url: "https://github.com/apple/swift-nio.git", exact: "2.106.0"),
+    .package(url: "https://github.com/apple/swift-nio-ssl.git", exact: "2.38.1"),
     .package(url: "https://github.com/swift-server/async-http-client.git", exact: "1.37.1"),
     // The policy evaluator shared with the host CLI; a library, not a process.
     .package(path: "../iso-policy"),
